@@ -171,6 +171,32 @@ uint32_t ex_ref_program_size(ex_ref_ctx* ctx)
     return ctx == NULL ? 0u : (uint32_t)ctx->hashx->program.code_size;
 }
 
+/* Compute all 2^16 HashX values for one seed on the CPU.  Used by the
+ * stream debug mode to compare the JIT table entry-for-entry. */
+int ex_ref_hashx_table(ex_ref_ctx* ctx, const void* seed, size_t seed_size,
+                       uint64_t out[65536])
+{
+    hashx_result result;
+    uint32_t i;
+
+    if (ctx == NULL || out == NULL) {
+        return 2;
+    }
+    result = hashx_make(ctx->hashx, seed, seed_size);
+    if (result != HASHX_OK) {
+        return 1;
+    }
+    for (i = 0; i < 65536u; i++) {
+        uint8_t hash[8];
+        result = hashx_exec(ctx->hashx, (uint64_t)i, hash);
+        if (result != HASHX_OK) {
+            return 3;
+        }
+        memcpy(&out[i], hash, 8);
+    }
+    return 0;
+}
+
 /* Unkeyed BLAKE2b with a 4-byte digest, used by Tor's PoW effort test. */
 int ex_ref_blake2b4(const void* data, size_t len, uint8_t out[4])
 {

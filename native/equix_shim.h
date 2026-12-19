@@ -22,6 +22,8 @@ int ex_ref_export(ex_ref_ctx *ctx, const void *challenge,
                   uint64_t prog[512], uint32_t *count);
 int ex_ref_hashx(ex_ref_ctx *ctx, const void *seed, size_t seed_size,
                  uint64_t input, uint8_t out[8]);
+int ex_ref_hashx_table(ex_ref_ctx *ctx, const void *seed, size_t seed_size,
+                       uint64_t out[65536]);
 uint32_t ex_ref_program_size(ex_ref_ctx *ctx);
 
 /* Unkeyed BLAKE2b with digest length 4 (Tor's PoW hash). */

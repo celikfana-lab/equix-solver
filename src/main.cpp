@@ -857,38 +857,38 @@ int cmd_stream(int argc, char **argv)
         if (debug_hashes) {
             bool bad = false;
             std::string bad_msg;
-            const uint32_t probes[5] = {0u, 1u, 2u, 3u, 65535u};
-            for (int pi = 0; pi < 5 && !bad; pi++) {
-                uint32_t in = probes[pi];
-                uint64_t got = 0;
-                uint8_t want_bytes[8];
-                if (!cuda.dtoh(&got, d_hashes + (uint64_t)in * 8, 8, err)) {
-                    bad = true;
-                    bad_msg = err;
-                    break;
+            std::vector<uint64_t> gpu_hashes(INDEX_SPACE);
+            std::vector<uint64_t> cpu_hashes(INDEX_SPACE);
+            if (!cuda.dtoh(gpu_hashes.data(), d_hashes,
+                           INDEX_SPACE * sizeof(uint64_t), err)) {
+                bad = true;
+                bad_msg = err;
+            } else if (ex_ref_hashx_table(ref.ctx, item.challenge.data(),
+                                           item.challenge.size(),
+                                           cpu_hashes.data()) != 0) {
+                bad = true;
+                bad_msg = "CPU HashX table failed";
+            } else {
+                uint32_t mismatches = 0, first = 0;
+                for (uint32_t in = 0; in < (uint32_t)INDEX_SPACE; in++) {
+                    if (gpu_hashes[in] != cpu_hashes[in]) {
+                        if (mismatches == 0) {
+                            first = in;
+                        }
+                        mismatches++;
+                    }
                 }
-                if (ex_ref_hashx(ref.ctx, item.challenge.data(),
-                                 item.challenge.size(), in, want_bytes) != 0) {
+                if (mismatches != 0) {
                     bad = true;
-                    bad_msg = "CPU HashX failed";
-                    break;
-                }
-                uint64_t want = 0;
-                std::memcpy(&want, want_bytes, 8);
-                if (got != want) {
-                    bad = true;
-                    char b[160];
+                    char b[220];
                     std::snprintf(b, sizeof(b),
-                                  "stream hash mismatch at challenge index %llu "
-                                  "input %u: gpu=%016llx cpu=%016llx "
-                                  "(keys %016llx %016llx %016llx %016llx)",
-                                  (unsigned long long)item.index, in,
-                                  (unsigned long long)got,
-                                  (unsigned long long)want,
-                                  (unsigned long long)item.keys[0],
-                                  (unsigned long long)item.keys[1],
-                                  (unsigned long long)item.keys[2],
-                                  (unsigned long long)item.keys[3]);
+                                  "stream hash mismatch at challenge index %llu: "
+                                  "%u/%u entries differ, first input %u "
+                                  "gpu=%016llx cpu=%016llx",
+                                  (unsigned long long)item.index, mismatches,
+                                  (unsigned)INDEX_SPACE, first,
+                                  (unsigned long long)gpu_hashes[first],
+                                  (unsigned long long)cpu_hashes[first]);
                     bad_msg = b;
                 }
             }
