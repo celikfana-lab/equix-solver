@@ -84,6 +84,7 @@ int ex_ref_solve(ex_ref_ctx*, const void*, size_t, u16 (*)[8], u32*, u32*);
 int ex_ref_verify(ex_ref_ctx*, const void*, size_t, const u16[8]);
 int ex_ref_export(ex_ref_ctx*, const void*, size_t, u64[4], u64[512], u32*);
 int ex_ref_hashx(ex_ref_ctx*, const void*, size_t, u64, u8[8]);
+int ex_ref_blake2b4(const void*, size_t, u8[4]);
 }
 
 struct RunResult {
@@ -133,7 +134,7 @@ static void run_mirror(const u8* challenge, size_t len, RunResult* out)
             threadIdx = {(unsigned)t, 0, 0};
             blockIdx = {0, 0, 0};
             gridDim = {1, 0, 0};
-            solve_one(g_prog, psize, keys[0], keys[1], keys[2], keys[3],
+            solve_one(g_prog, psize, keys[0], keys[1], keys[2], keys[3], 0,
                       heap, fine, &shared_count, &shared_sols[0][0]);
         });
     }
@@ -167,6 +168,31 @@ static void run_mirror(const u8* challenge, size_t len, RunResult* out)
         out->blake_r[0] = tor_effort_value(challenge, challenge + 80, 1, out->sols[0]);
         out->blake_r[1] = tor_effort_value(challenge, challenge + 80, 0xdeadbeefu,
                                           out->sols[0]);
+        const u32 efforts[2] = {1u, 0xdeadbeefu};
+        for (int e = 0; e < 2; e++) {
+            u8 msg[116];
+            u8 digest[4];
+            std::memcpy(msg, challenge, 100);
+            msg[96] = (u8)(efforts[e] >> 24);
+            msg[97] = (u8)(efforts[e] >> 16);
+            msg[98] = (u8)(efforts[e] >> 8);
+            msg[99] = (u8)efforts[e];
+            for (int i = 0; i < 8; i++) {
+                msg[100 + 2 * i] = (u8)(out->sols[0][i] & 0xff);
+                msg[101 + 2 * i] = (u8)(out->sols[0][i] >> 8);
+            }
+            if (ex_ref_blake2b4(msg, 116, digest) != 0) {
+                std::fprintf(stderr, "host blake2b4 failed\n");
+                std::exit(6);
+            }
+            u32 r = ((u32)digest[0] << 24) | ((u32)digest[1] << 16) |
+                    ((u32)digest[2] << 8) | (u32)digest[3];
+            if (r != out->blake_r[e]) {
+                std::fprintf(stderr, "BLAKE2b MISMATCH effort=%u kernel=%u host=%u\n",
+                             efforts[e], out->blake_r[e], r);
+                std::exit(7);
+            }
+        }
     } else {
         out->blake_r[0] = out->blake_r[1] = 0;
     }

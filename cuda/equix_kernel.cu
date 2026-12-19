@@ -572,6 +572,7 @@ __device__ __noinline__ u32 tor_effort_value(
 __device__ __forceinline__ void solve_one(
     const u64* sprog, u32 code_size,
     u64 k0, u64 k1, u64 k2, u64 k3,
+    const u64* hashes,
     Heap* h, FineScratch* fine, u32* sol_count, u16* sols)
 {
     u32 tid = threadIdx.x;
@@ -590,7 +591,9 @@ __device__ __forceinline__ void solve_one(
 
     /* Stage 0: hash all 2^16 inputs into 256 coarse buckets. */
     for (u32 index = tid; index < INDEX_SPACE; index += blockDim.x) {
-        u64 value = hashx_eval(sprog, code_size, k0, k1, k2, k3, index);
+        u64 value = (hashes != 0)
+            ? hashes[index]
+            : hashx_eval(sprog, code_size, k0, k1, k2, k3, index);
         u32 bucket = (u32)(value & (NUM_COARSE - 1u));
         u32 at = atomicAdd(&h->c1[bucket], 1u);
         if (at < COARSE_ITEMS) {
@@ -665,7 +668,8 @@ extern "C" __global__ void equix_solve_kernel(
         Heap* h = &heaps[blockIdx.x];
         EquixResult* r = &results[job];
 
-        solve_one(sprog, 512u, k0, k1, k2, k3, h, fine, &r->count, &r->idx[0][0]);
+        solve_one(sprog, 512u, k0, k1, k2, k3, 0, h, fine,
+                  &r->count, &r->idx[0][0]);
         __syncthreads();
     }
 }
@@ -717,7 +721,8 @@ extern "C" __global__ void equix_tor_kernel(
         u64 k3 = keys[(u64)job * 4u + 3u];
         Heap* h = &heaps[blockIdx.x];
 
-        solve_one(sprog, 512u, k0, k1, k2, k3, h, fine, sol_count, sols);
+        solve_one(sprog, 512u, k0, k1, k2, k3, 0, h, fine,
+                  sol_count, sols);
         __syncthreads();
 
         if (tid == 0) {
@@ -744,6 +749,31 @@ extern "C" __global__ void equix_tor_kernel(
                 }
             }
         }
+        __syncthreads();
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Reduce precomputed HashX values (from the C-emitted PTX JIT).       */
+/* ------------------------------------------------------------------ */
+
+extern "C" __global__ void equix_from_hashes_kernel(
+    u64 hashes_ptr, u64 work_ptr, u64 results_ptr,
+    u32 num_jobs, u32 hash_jobs)
+{
+    extern __shared__ __align__(16) u8 smem[];
+    FineScratch* fine = (FineScratch*)(smem + SMEM_PROG_BYTES);
+    Heap* heaps = (Heap*)work_ptr;
+    EquixResult* results = (EquixResult*)results_ptr;
+    const u64* all_hashes = (const u64*)hashes_ptr;
+
+    for (u32 job = blockIdx.x; job < num_jobs; job += gridDim.x) {
+        u32 hj = (hash_jobs == 1u) ? 0u : (job % hash_jobs);
+        const u64* hashes = all_hashes + (u64)hj * INDEX_SPACE;
+        EquixResult* r = &results[job];
+        Heap* h = &heaps[blockIdx.x];
+        solve_one(0, 0u, 0, 0, 0, 0, hashes, h, fine,
+                  &r->count, &r->idx[0][0]);
         __syncthreads();
     }
 }

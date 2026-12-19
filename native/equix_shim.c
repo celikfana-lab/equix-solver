@@ -170,3 +170,29 @@ uint32_t ex_ref_program_size(ex_ref_ctx* ctx)
 {
     return ctx == NULL ? 0u : (uint32_t)ctx->hashx->program.code_size;
 }
+
+/* Unkeyed BLAKE2b with a 4-byte digest, used by Tor's PoW effort test. */
+int ex_ref_blake2b4(const void* data, size_t len, uint8_t out[4])
+{
+    blake2b_param param;
+    blake2b_state state;
+
+    if (out == NULL || (data == NULL && len != 0)) {
+        return 1;
+    }
+    memset(&param, 0, sizeof(param));
+    param.digest_length = 4;
+    param.key_length = 0;
+    param.fanout = 1;
+    param.depth = 1;
+    if (hashx_blake2b_init_param(&state, &param) != 0) {
+        return 2;
+    }
+    if (hashx_blake2b_update(&state, data, len) != 0) {
+        return 3;
+    }
+    if (hashx_blake2b_final(&state, out, 4) != 0) {
+        return 4;
+    }
+    return 0;
+}

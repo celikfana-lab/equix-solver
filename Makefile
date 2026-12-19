@@ -1,10 +1,11 @@
 CC ?= gcc
 CXX ?= g++
-PYTHON ?= python3
+NVCC ?= nvcc
 
 EQUIX_DIR := third_party/tor_equix
-REF_SOURCES := \
-	native/equix_shim.c \
+OBJ := build/obj
+
+TOR_C := \
 	$(EQUIX_DIR)/src/context.c \
 	$(EQUIX_DIR)/src/equix.c \
 	$(EQUIX_DIR)/src/solver.c \
@@ -19,29 +20,64 @@ REF_SOURCES := \
 	$(EQUIX_DIR)/hashx/src/siphash_rng.c \
 	$(EQUIX_DIR)/hashx/src/virtual_memory.c
 
-REF_CFLAGS := -O3 -shared -fPIC -DHASHX_SIZE=8 \
-	-I$(EQUIX_DIR)/include \
-	-I$(EQUIX_DIR)/hashx/include \
-	-I$(EQUIX_DIR)/hashx/src \
-	-I$(EQUIX_DIR)/src
+REF_C := native/equix_shim.c $(TOR_C)
+REF_OBJS := $(patsubst %.c,$(OBJ)/%.o,$(REF_C))
+HOST_OBJS := $(REF_OBJS) $(OBJ)/src/hashx_jit.o \
+	$(OBJ)/src/cuda_driver.o $(OBJ)/src/main.o
 
-.PHONY: all ref cuda test clean
+CFLAGS ?= -O3
+CFLAGS += -fPIC -DHASHX_SIZE=8 \
+	-I$(EQUIX_DIR)/include -I$(EQUIX_DIR)/hashx/include \
+	-I$(EQUIX_DIR)/hashx/src -I$(EQUIX_DIR)/src -Inative -Isrc
+CXXFLAGS ?= -O3
+CXXFLAGS += -std=c++17 -fPIC -DHASHX_SIZE=8 \
+	-I$(EQUIX_DIR)/include -I$(EQUIX_DIR)/hashx/include \
+	-I$(EQUIX_DIR)/hashx/src -I$(EQUIX_DIR)/src -Inative -Isrc
+LDLIBS += -ldl -pthread
 
-all: ref cuda
+.PHONY: all host ref kernels test clean
+
+all: host
+
+host: bin/equix-solver
 
 ref: libequix_ref.so
 
-libequix_ref.so: $(REF_SOURCES) native/equix_shim.c
-	$(CC) $(REF_CFLAGS) -o $@ $(REF_SOURCES)
+bin/equix-solver: $(HOST_OBJS)
+	@mkdir -p bin
+	$(CXX) $(CXXFLAGS) -o $@ $(HOST_OBJS) $(LDLIBS)
 
-cuda:
-	$(PYTHON) tools/compile_kernel.py --arch sm_75 \
-		--ptx equix_solver/equix_kernel.ptx \
-		--cubin equix_solver/equix_kernel_sm75.cubin
+libequix_ref.so: $(REF_OBJS)
+	$(CC) -shared -o $@ $(REF_OBJS)
 
-test: libequix_ref.so
-	$(PYTHON) tests/run_cpu_tests.py
+$(OBJ)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJ)/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+# Optional: only needed after editing cuda/equix_kernel.cu. The checked-in
+# PTX/CUBIN under kernels/ is what the host uses by default.
+kernels:
+	@mkdir -p kernels
+	$(NVCC) -std=c++17 -arch=sm_75 -O3 -ptx cuda/equix_kernel.cu \
+		-o kernels/equix_kernel.ptx
+	$(NVCC) -std=c++17 -arch=sm_75 -O3 -cubin cuda/equix_kernel.cu \
+		-o kernels/equix_kernel_sm75.cubin
+
+build/tests/test_ref: $(REF_OBJS) $(OBJ)/src/hashx_jit.o tests/test_ref.c
+	@mkdir -p build/tests
+	$(CC) $(CFLAGS) -o $@ tests/test_ref.c $(REF_OBJS) $(OBJ)/src/hashx_jit.o
+
+build/tests/cpu_mirror: tests/cpu_mirror.cpp libequix_ref.so
+	@mkdir -p build/tests
+	$(CXX) $(CXXFLAGS) -pthread -o $@ tests/cpu_mirror.cpp \
+		-L. -lequix_ref -Wl,-rpath,'$$ORIGIN/../..'
+
+test: host build/tests/test_ref build/tests/cpu_mirror
+	./tests/run_tests.sh
 
 clean:
-	rm -f libequix_ref.so
-	rm -rf equix_solver/__pycache__ tests/__pycache__ tools/__pycache__
+	rm -rf build bin libequix_ref.so
