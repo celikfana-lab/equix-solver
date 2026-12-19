@@ -609,6 +609,34 @@ static void nop(sass_buf *s)
 #define LAT_PRED  4u
 #define LAT_BRANCH 12u
 
+/* Optional runtime overrides for diagnosing hardware latency assumptions. */
+static unsigned g_lat_alu = LAT_ALU;
+static unsigned g_lat_wide = LAT_WIDE;
+static unsigned g_lat_pred = LAT_PRED;
+static unsigned g_lat_branch = LAT_BRANCH;
+
+static unsigned sass_env_lat(const char *name, unsigned def)
+{
+    const char *v = getenv(name);
+    unsigned long val;
+    if (v == NULL || *v == '\0') {
+        return def;
+    }
+    val = strtoul(v, NULL, 0);
+    if (val < 1u || val > 30u) {
+        return def;
+    }
+    return (unsigned)val;
+}
+
+static void sass_load_schedule_params(void)
+{
+    g_lat_alu = sass_env_lat("EQUIX_SASS_ALU_LAT", LAT_ALU);
+    g_lat_wide = sass_env_lat("EQUIX_SASS_WIDE_LAT", LAT_WIDE);
+    g_lat_pred = sass_env_lat("EQUIX_SASS_PRED_LAT", LAT_PRED);
+    g_lat_branch = sass_env_lat("EQUIX_SASS_BRANCH_LAT", LAT_BRANCH);
+}
+
 typedef struct {
     uint8_t src_reg[8];    unsigned n_src_reg;
     uint8_t src_p_alu[8];  unsigned n_src_p_alu;
@@ -685,7 +713,7 @@ static void decode_dep(uint64_t low, uint64_t high, dep_info *d)
     int branch_guard = 0;
 
     memset(d, 0, sizeof(*d));
-    d->reg_lat = LAT_ALU;
+    d->reg_lat = (uint8_t)g_lat_alu;
     d->min_gap = 1u;
 
     op = (unsigned)(low & 0xfffu);
@@ -722,7 +750,7 @@ static void decode_dep(uint64_t low, uint64_t high, dep_info *d)
         } else {
             d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((high >> 0) & 0xffu));
         }
-        d->reg_lat = LAT_WIDE;
+        d->reg_lat = (uint8_t)g_lat_wide;
         d->known = 1u;
         break;
     case 0x210u: /* IADD3 / IADD3.X, register B */
@@ -932,8 +960,8 @@ static int schedule_code(sass_buf *s)
             ready_reg[d->dst_reg[j]] = issue + d->reg_lat;
         }
         for (j = 0; j < d->n_dst_pred; j++) {
-            ready_p_alu[d->dst_pred[j]] = issue + LAT_PRED;
-            ready_p_br[d->dst_pred[j]] = issue + LAT_BRANCH;
+            ready_p_alu[d->dst_pred[j]] = issue + g_lat_pred;
+            ready_p_br[d->dst_pred[j]] = issue + g_lat_branch;
         }
 
         prev_issue = issue;
@@ -1836,6 +1864,7 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
         return NULL;
     }
     g_sass_disable = sass_disable_from_env();
+    sass_load_schedule_params();
     memset(&s, 0, sizeof(s));
 
     /* --- prologue: thread/block index and kernel parameters --- */
