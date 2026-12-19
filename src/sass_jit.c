@@ -1088,6 +1088,7 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     uint32_t target_addr = 0;
     int have_target = 0;
     size_t bssy_index = 0;
+    int have_bssy = 0;
     size_t early_exit_index = 0, final_exit_index = 0;
     size_t i, j;
     uint8_t *cubin = NULL;
@@ -1167,11 +1168,6 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     mov_i(&s, R_RES, 0, PT);
     plop3_true(&s, P_PBE);
 
-    /* One convergence region for all HashX branches. */
-    bmov_clear(&s);
-    bssy_index = s.n;
-    bssy(&s, 0); /* target patched after the final exit is emitted */
-
     /* --- the 512 HashX instructions, specialized into straight-line SASS --- */
     for (i = 0; i < 512u; i++) {
         uint64_t ins = prog[i];
@@ -1181,6 +1177,21 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
         uint32_t imm = (uint32_t)(ins >> 14);
 
         if (op == 9u) { /* TARGET */
+            if (have_bssy) {
+                uint32_t target;
+                int32_t off;
+                bsync(&s);
+                target = (uint32_t)(s.n * 16u);
+                off = (int32_t)((int64_t)target -
+                                ((int64_t)bssy_index * 16 + 16));
+                s.code[2u * bssy_index] =
+                    field(s.code[2u * bssy_index], 32, 32, (uint32_t)off);
+                have_bssy = 0;
+            }
+            bmov_clear(&s);
+            bssy_index = s.n;
+            bssy(&s, 0);
+            have_bssy = 1;
             target_addr = (uint32_t)(s.n * 16u);
             have_target = 1;
             continue;
@@ -1188,7 +1199,7 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
         if (op == 10u) { /* BRANCH */
             size_t bra_index;
             int32_t off;
-            if (!have_target) {
+            if (!have_target || !have_bssy) {
                 goto fail;
             }
             mov_i(&s, TMP(1), imm, PT);
@@ -1200,11 +1211,32 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
             off = (int32_t)((int64_t)target_addr -
                             ((int64_t)bra_index * 16 + 16));
             bra(&s, off, P_SIGNB);
+            bsync(&s);
+            {
+                uint32_t target = (uint32_t)(s.n * 16u);
+                int32_t boff = (int32_t)((int64_t)target -
+                                         ((int64_t)bssy_index * 16 + 16));
+                s.code[2u * bssy_index] =
+                    field(s.code[2u * bssy_index], 32, 32, (uint32_t)boff);
+            }
+            have_bssy = 0;
             continue;
         }
         if (emit_hashx_op(&s, op, dst, src, imm) != 0) {
             goto fail;
         }
+    }
+
+    if (have_bssy) {
+        uint32_t target;
+        int32_t off;
+        bsync(&s);
+        target = (uint32_t)(s.n * 16u);
+        off = (int32_t)((int64_t)target -
+                        ((int64_t)bssy_index * 16 + 16));
+        s.code[2u * bssy_index] =
+            field(s.code[2u * bssy_index], 32, 32, (uint32_t)off);
+        have_bssy = 0;
     }
 
     /* --- finalisation: feed-forward, two SipRounds, xor halves --- */
@@ -1238,18 +1270,8 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     imad_wide(&s, TMP(2), R_POS, R_EIGHT, R_OUT_LO, PT);
     stg64(&s, TMP(2), TMP(0), PT);
 
-    bsync(&s);
     final_exit_index = s.n;
     exit_(&s, PT);
-
-    /* Patch the BSSY target: the instruction immediately after BSYNC. */
-    {
-        uint32_t target = (uint32_t)(final_exit_index * 16u);
-        int32_t off = (int32_t)((int64_t)target -
-                                ((int64_t)bssy_index * 16 + 16));
-        s.code[2u * bssy_index] =
-            field(s.code[2u * bssy_index], 32, 32, (uint32_t)off);
-    }
 
     /* Pad the text section to a 128-byte boundary. */
     while ((s.n & 7u) != 0u) {
