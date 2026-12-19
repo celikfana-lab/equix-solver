@@ -71,7 +71,7 @@ build/tests/test_ref: $(REF_OBJS) $(OBJ)/src/hashx_jit.o tests/test_ref.c
 	@mkdir -p build/tests
 	$(CC) $(CFLAGS) -o $@ tests/test_ref.c $(REF_OBJS) $(OBJ)/src/hashx_jit.o
 
-build/tests/cpu_mirror: tests/cpu_mirror.cpp libequix_ref.so
+build/tests/cpu_mirror: tests/cpu_mirror.cpp cuda/equix_kernel.cu libequix_ref.so
 	@mkdir -p build/tests
 	$(CXX) $(CXXFLAGS) -pthread -o $@ tests/cpu_mirror.cpp \
 		-L. -lequix_ref -Wl,-rpath,'$$ORIGIN/../..'

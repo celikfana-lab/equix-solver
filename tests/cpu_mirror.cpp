@@ -84,6 +84,7 @@ int ex_ref_solve(ex_ref_ctx*, const void*, size_t, u16 (*)[8], u32*, u32*);
 int ex_ref_verify(ex_ref_ctx*, const void*, size_t, const u16[8]);
 int ex_ref_export(ex_ref_ctx*, const void*, size_t, u64[4], u64[512], u32*);
 int ex_ref_hashx(ex_ref_ctx*, const void*, size_t, u64, u8[8]);
+int ex_ref_hashx_table(ex_ref_ctx*, const void*, size_t, u64[65536]);
 int ex_ref_blake2b4(const void*, size_t, u8[4]);
 }
 
@@ -113,6 +114,29 @@ static void run_mirror(const u8* challenge, size_t len, RunResult* out)
             std::fprintf(stderr, "HASHX MISMATCH input=%u got=%016llx want=%016llx\n",
                          in, (unsigned long long)got, (unsigned long long)want);
             std::exit(4);
+        }
+    }
+    {
+        static u64 table[65536];
+        if (ex_ref_hashx_table(ref, challenge, len, table) == 0) {
+            u32 mism = 0, first = 0;
+            for (u32 in = 0; in < 65536; in++) {
+                u64 got = hashx_eval(prog, psize, keys[0], keys[1], keys[2],
+                                     keys[3], in);
+                if (got != table[in]) {
+                    if (mism == 0) first = in;
+                    mism++;
+                }
+            }
+            if (mism != 0) {
+                std::fprintf(stderr,
+                             "HASHX TABLE MISMATCH: %u/65536 first input %u "
+                             "got=%016llx want=%016llx\n",
+                             mism, first, (unsigned long long)hashx_eval(
+                                 prog, psize, keys[0], keys[1], keys[2], keys[3],
+                                 first),
+                             (unsigned long long)table[first]);
+            }
         }
     }
     Heap* heap = (Heap*)std::calloc(1, sizeof(Heap));
@@ -200,7 +224,11 @@ static void run_mirror(const u8* challenge, size_t len, RunResult* out)
     for (u32 i = 0; i < out->count; i++) {
         int v = ex_ref_verify(ref, challenge, len, out->sols[i]);
         if (v != 0) {
-            std::fprintf(stderr, "MIRROR INVALID solution %u verify=%d\n", i, v);
+            std::fprintf(stderr, "MIRROR INVALID solution %u verify=%d idx=", i, v);
+            for (int j = 0; j < 8; j++) {
+                std::fprintf(stderr, "%s%04x", j ? " " : "", out->sols[i][j]);
+            }
+            std::fprintf(stderr, "\n");
             std::exit(3);
         }
     }

@@ -6,6 +6,7 @@ cd "$ROOT"
 
 APP="./bin/equix-solver"
 TOR_CHALLENGE="546f7220687320696e74726f207631000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f0000000000000000000000000000000000000001"
+TOR_CHALLENGE_12="546f7220687320696e74726f207631000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f0c00000000000000000000000000000000000001"
 
 ./build/tests/test_ref
 
@@ -26,6 +27,12 @@ if grep -q "INVALID" <<<"$out"; then
     echo "$out" >&2
     exit 1
 fi
+
+# Regression: a self-pair solution in coarse bucket 128 used to add CARRY
+# twice and emit an invalid solution.
+out="$(./build/tests/cpu_mirror "$TOR_CHALLENGE_12")"
+grep -q "count=1 cpu_count=1" <<<"$out"
+grep -q "3be4 6c8a 91fc a303 6489 ab55 9d10 ce0e" <<<"$out"
 
 sol="$($APP solve --text '01234567890123456789' --cpu 2>/dev/null | head -n 1)"
 test "$sol" = "4803 6775 c5c9 d1b0 1bc3 e4f6 4027 f5ad"

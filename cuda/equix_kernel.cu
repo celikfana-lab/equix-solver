@@ -336,8 +336,11 @@ __device__ __forceinline__ void match_stage_impl(
                 if (n > COARSE_ITEMS) n = COARSE_ITEMS;
                 u64 carry = (b != 0u) ? 1ULL : 0ULL;
                 for (u32 j = 0; j < n; j++) {
-                    u64 value = in_data[c * COARSE_ITEMS + j] + carry;
-                    u32 fine = (u32)(value & (NUM_FINE - 1u));
+                    /* CPU order: the scratch entry stores the raw data value.
+                     * CARRY applies only to the item being scanned. */
+                    u64 raw = in_data[c * COARSE_ITEMS + j];
+                    u64 value = raw + carry;
+                    u32 fine = (u32)(raw & (NUM_FINE - 1u));
                     u32 pos = fs->counts[fine];
                     if (pos >= FINE_ITEMS) {
                         continue;
@@ -345,7 +348,8 @@ __device__ __forceinline__ void match_stage_impl(
                     fs->counts[fine] = pos + 1u;
                     fs->items[fine * FINE_ITEMS + pos] = (u16)j;
 
-                    u32 cpl_fine = (NUM_FINE - fine) & (NUM_FINE - 1u);
+                    u32 match_fine = (u32)(value & (NUM_FINE - 1u));
+                    u32 cpl_fine = (NUM_FINE - match_fine) & (NUM_FINE - 1u);
                     u32 cpl_n = fs->counts[cpl_fine];
                     if (cpl_n > FINE_ITEMS) cpl_n = FINE_ITEMS;
                     for (u32 k = 0; k < cpl_n; k++) {
