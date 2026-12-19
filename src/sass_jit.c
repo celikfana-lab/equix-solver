@@ -121,6 +121,7 @@ static const uint8_t tmp_reg_map[19] = {
 #define SD_OLD_ADDR       0x080u /* old final output-address form */
 #define SD_OLD_SIPCONST   0x100u /* old SipHash constant XOR sequences */
 #define SD_NO_BSSY       0x200u /* omit BSSY/BSYNC/BMOV around branch loops */
+#define SD_EARLY_SENTINEL 0x400u /* store sentinel before HashX to trace stores */
 
 static unsigned g_sass_disable;
 
@@ -1875,6 +1876,15 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     mov_i(&s, R_ONE, 1, PT);
     mov_i(&s, R_EIGHT, 8, PT);
     mov_i(&s, R_RES, 0, PT);
+
+    if (g_sass_disable & SD_EARLY_SENTINEL) {
+        mov_c(&s, TMP(4), 0x180, PT);
+        mov_c(&s, TMP(5), 0x184, PT);
+        imad_wide(&s, TMP(2), R_POS, R_EIGHT, TMP(4), PT);
+        mov_i(&s, TMP(0), 0xdeadbeefu, PT);
+        mov_i(&s, TMP(1), 0xcafebabbu, PT);
+        stg64(&s, TMP(2), TMP(0), PT);
+    }
 
     /* --- HashX register expansion: SipHash-2-4 --- */
     if (g_sass_disable & SD_OLD_SIPCONST) {
