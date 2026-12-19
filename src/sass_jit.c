@@ -618,6 +618,7 @@ static unsigned g_s2r_gap = 1u;
 static unsigned g_min_stall = 1u;
 static unsigned g_ctrl_gap = 0u;
 static unsigned g_normal_gap = 0u;
+static unsigned g_waw = 0u;
 
 static unsigned sass_env_lat(const char *name, unsigned def)
 {
@@ -650,6 +651,10 @@ static void sass_load_schedule_params(void)
         const char *v = getenv("EQUIX_SASS_NORMAL_GAP");
         unsigned long val = (v != NULL && *v != '\0') ? strtoul(v, NULL, 0) : 0u;
         g_normal_gap = (val <= 30u) ? (unsigned)val : 0u;
+    }
+    {
+        const char *v = getenv("EQUIX_SASS_WAW");
+        g_waw = (v != NULL && *v != '\0' && strtoul(v, NULL, 0) != 0u) ? 1u : 0u;
     }
 }
 
@@ -974,6 +979,20 @@ static int schedule_code(sass_buf *s)
             uint32_t r = ready_p_br[d->src_p_br[j]];
             if (r > need) {
                 need = r;
+            }
+        }
+        if (g_waw) {
+            for (j = 0; j < d->n_dst_reg; j++) {
+                uint32_t r = ready_reg[d->dst_reg[j]];
+                if (r > need) {
+                    need = r;
+                }
+            }
+            for (j = 0; j < d->n_dst_pred; j++) {
+                uint32_t r = ready_p_alu[d->dst_pred[j]];
+                if (r > need) {
+                    need = r;
+                }
             }
         }
 
