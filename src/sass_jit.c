@@ -595,10 +595,11 @@ static void nop(sass_buf *s)
  * rewrite the stall/yield bits in the 128-bit control word.
  *
  * The fixed-latency model is deliberately conservative:
- *   - normal ALU / move result: 6 cycles
+ *   - normal ALU / immediate move result: 6 cycles
+ *   - register-to-register MOV result: 10 cycles
  *   - IMAD.WIDE result:         8 cycles
  *   - predicate result:         4 cycles for ALU/predicate consumers,
- *                              12 cycles before a branch/exit guard
+ *                              14 cycles before a branch/exit guard
  *
  * S2R is variable-latency and already uses write scoreboard 0 with a wait
  * mask on its consumer.  We do not add a fixed wait for its register result.
@@ -607,13 +608,15 @@ static void nop(sass_buf *s)
 #define LAT_ALU   6u
 #define LAT_WIDE  8u
 #define LAT_PRED  4u
-#define LAT_BRANCH 12u
+#define LAT_BRANCH 14u
+#define LAT_MOV_REG 10u
 
 /* Optional runtime overrides for diagnosing hardware latency assumptions. */
 static unsigned g_lat_alu = LAT_ALU;
 static unsigned g_lat_wide = LAT_WIDE;
 static unsigned g_lat_pred = LAT_PRED;
 static unsigned g_lat_branch = LAT_BRANCH;
+static unsigned g_lat_mov_reg = LAT_MOV_REG;
 static unsigned g_s2r_gap = 1u;
 static unsigned g_min_stall = 1u;
 static unsigned g_ctrl_gap = 0u;
@@ -641,6 +644,7 @@ static void sass_load_schedule_params(void)
     g_lat_wide = sass_env_lat("EQUIX_SASS_WIDE_LAT", LAT_WIDE);
     g_lat_pred = sass_env_lat("EQUIX_SASS_PRED_LAT", LAT_PRED);
     g_lat_branch = sass_env_lat("EQUIX_SASS_BRANCH_LAT", LAT_BRANCH);
+    g_lat_mov_reg = sass_env_lat("EQUIX_SASS_MOVREG_LAT", LAT_MOV_REG);
     g_s2r_gap = sass_env_lat("EQUIX_SASS_S2R_GAP", 1u);
     g_min_stall = sass_env_lat("EQUIX_SASS_MIN_STALL", 1u);
     {
@@ -655,7 +659,7 @@ static void sass_load_schedule_params(void)
     }
     {
         const char *v = getenv("EQUIX_SASS_WAW");
-        g_waw = (v != NULL && *v != '\0' && strtoul(v, NULL, 0) != 0u) ? 1u : 0u;
+        g_waw = (v == NULL || *v == '\0' || strtoul(v, NULL, 0) != 0u) ? 1u : 0u;
     }
     memset(g_op_lat, 0, sizeof(g_op_lat));
     {
@@ -768,6 +772,7 @@ static void decode_dep(uint64_t low, uint64_t high, dep_info *d)
     case 0x202u: /* MOV reg */
         d_add_dst_reg(d, (unsigned)((low >> 16) & 0xffu));
         d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 32) & 0xffu));
+        d->reg_lat = (uint8_t)g_lat_mov_reg;
         d->known = 1u;
         break;
     case 0x802u: /* MOV imm */
