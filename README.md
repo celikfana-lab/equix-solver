@@ -97,6 +97,8 @@ equix-solver bench [--challenge HEX] [--jobs N] [--repeats N]
   HashX program, emits its PTX and asks the driver to JIT/load it while the
   consumer thread runs the previous challenge on the GPU. A bounded
   `--prefetch` queue means nothing is pre-generated as a batch.
+  Add `--debug-hashes` to compare the JIT hash table against Tor's CPU HashX
+  before the reducer runs.
 
 ## How the kernels work
 

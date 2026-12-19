@@ -686,6 +686,7 @@ int cmd_stream(int argc, char **argv)
         arg_value(argc, argv, "--prefetch", "2").c_str()));
     int device = std::atoi(arg_value(argc, argv, "--device", "0").c_str());
     bool verbose = has_flag(argc, argv, "--verbose");
+    bool debug_hashes = has_flag(argc, argv, "--debug-hashes");
 
     std::vector<uint8_t> id(32), seed(32), prefix;
     for (int i = 0; i < 32; i++) {
@@ -852,6 +853,53 @@ int cmd_stream(int argc, char **argv)
             cv_prod.notify_all();
             cuda.unload_module(item.mod);
             break;
+        }
+        if (debug_hashes) {
+            bool bad = false;
+            std::string bad_msg;
+            const uint32_t probes[5] = {0u, 1u, 2u, 3u, 65535u};
+            for (int pi = 0; pi < 5 && !bad; pi++) {
+                uint32_t in = probes[pi];
+                uint64_t got = 0;
+                uint8_t want_bytes[8];
+                if (!cuda.dtoh(&got, d_hashes + (uint64_t)in * 8, 8, err)) {
+                    bad = true;
+                    bad_msg = err;
+                    break;
+                }
+                if (ex_ref_hashx(ref.ctx, item.challenge.data(),
+                                 item.challenge.size(), in, want_bytes) != 0) {
+                    bad = true;
+                    bad_msg = "CPU HashX failed";
+                    break;
+                }
+                uint64_t want = 0;
+                std::memcpy(&want, want_bytes, 8);
+                if (got != want) {
+                    bad = true;
+                    char b[160];
+                    std::snprintf(b, sizeof(b),
+                                  "stream hash mismatch at challenge index %llu "
+                                  "input %u: gpu=%016llx cpu=%016llx "
+                                  "(keys %016llx %016llx %016llx %016llx)",
+                                  (unsigned long long)item.index, in,
+                                  (unsigned long long)got,
+                                  (unsigned long long)want,
+                                  (unsigned long long)item.keys[0],
+                                  (unsigned long long)item.keys[1],
+                                  (unsigned long long)item.keys[2],
+                                  (unsigned long long)item.keys[3]);
+                    bad_msg = b;
+                }
+            }
+            if (bad) {
+                consumer_error = true;
+                consumer_err = bad_msg;
+                abort.store(true);
+                cv_prod.notify_all();
+                cuda.unload_module(item.mod);
+                break;
+            }
         }
         uint64_t hp = d_hashes, wp = d_work, rp = d_results;
         uint32_t jobs = 1, hash_jobs = 1;
