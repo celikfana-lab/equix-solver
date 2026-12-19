@@ -83,8 +83,11 @@ equix-solver bench [--challenge HEX] [--jobs N] [--repeats N]
 * `tor` starts from a random 16-byte nonce unless `--nonce` is supplied and
   increments it as a little-endian integer, exactly like Tor. It checks the
   solution on both GPU and CPU before returning it.
-* `bench` reports the JIT hash kernel time, reducer time, jobs/s and
-  hash-equivalent/s.
+* `bench` reports the C-emitted PTX JIT hash kernel's real hash rate
+  (`hash_kernel_hashes_per_s`), the reducer's jobs/s, and the reducer's
+  hash-equivalent rate. The hash kernel is run once for the fixed challenge,
+  then the reducer reuses that hash table for all jobs, so the two rates
+  measure different stages.
 
 ## How the kernels work
 

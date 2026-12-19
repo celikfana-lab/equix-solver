@@ -593,7 +593,7 @@ int cmd_bench(int argc, char **argv)
         std::vector<uint8_t> id(32), seed(32);
         uint8_t nonce[16] = {0};
         for (int i = 0; i < 32; i++) {
-            id[i] = (uint8_t)i;
+            id[i] = (uint8_t)(i + 1);
             seed[i] = (uint8_t)(32 + i);
         }
         challenge = build_challenge(build_prefix(id, seed), nonce, 1);
@@ -661,7 +661,9 @@ int cmd_bench(int argc, char **argv)
     first_count = std::min<uint32_t>(first_result.count, 8);
     double best = *std::min_element(times.begin(), times.end());
     double nonces_s = (double)jobs / (best / 1000.0);
-    double hashes_s = (double)jobs * (double)INDEX_SPACE / (best / 1000.0);
+    double reducer_equiv_s =
+        (double)jobs * (double)INDEX_SPACE / (best / 1000.0);
+    double hash_kernel_s = (double)INDEX_SPACE / (hash_ms / 1000.0);
     std::cout << "{\n"
               << "  \"jobs\": " << jobs << ",\n"
               << "  \"hash_kernel_ms\": " << hash_ms << ",\n"
@@ -672,7 +674,8 @@ int cmd_bench(int argc, char **argv)
     std::cout << "],\n"
               << "  \"best_ms\": " << best << ",\n"
               << "  \"nonces_per_s\": " << nonces_s << ",\n"
-              << "  \"hashes_per_s\": " << hashes_s << ",\n"
+              << "  \"hash_kernel_hashes_per_s\": " << hash_kernel_s << ",\n"
+              << "  \"reducer_equiv_hashes_per_s\": " << reducer_equiv_s << ",\n"
               << "  \"first_solution_count\": " << first_count << ",\n"
               << "  \"first_solution_idx\": [" << first_result.idx[0][0] << ", "
               << first_result.idx[0][1] << ", " << first_result.idx[0][2] << ", "
