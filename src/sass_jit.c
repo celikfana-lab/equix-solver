@@ -622,6 +622,7 @@ static unsigned g_min_stall = 1u;
 static unsigned g_ctrl_gap = 0u;
 static unsigned g_normal_gap = 0u;
 static unsigned g_waw = 0u;
+static unsigned g_mul_disable = 0u;
 static unsigned g_op_lat[4096];
 
 static unsigned sass_env_lat(const char *name, unsigned def)
@@ -660,6 +661,10 @@ static void sass_load_schedule_params(void)
     {
         const char *v = getenv("EQUIX_SASS_WAW");
         g_waw = (v == NULL || *v == '\0' || strtoul(v, NULL, 0) != 0u) ? 1u : 0u;
+    }
+    {
+        const char *v = getenv("EQUIX_SASS_MUL_DISABLE");
+        g_mul_disable = (v != NULL && *v != '\0') ? (unsigned)strtoul(v, NULL, 0) : 0u;
     }
     memset(g_op_lat, 0, sizeof(g_op_lat));
     {
@@ -1138,7 +1143,7 @@ static void xor64_const(sass_buf *s, unsigned dl, unsigned dh,
 static void sub64(sass_buf *s, unsigned dl, unsigned dh,
                   unsigned al, unsigned ah, unsigned bl, unsigned bh)
 {
-    if (g_sass_disable & SD_OLD_MUL) {
+    if ((g_sass_disable & SD_OLD_MUL) || (g_mul_disable & 1u)) {
         not64(s, TMP(0), TMP(1), bl, bh);
         iadd3(s, dl, al, TMP(0), R_ONE, P_CARRY, PT);
         iadd3x(s, dh, ah, TMP(1), RZ, P_CARRY, PT, PT);
@@ -1327,7 +1332,7 @@ static int pair_overlaps(unsigned dl, unsigned dh, unsigned al, unsigned ah,
 static void mul64_lo(sass_buf *s, unsigned dl, unsigned dh,
                      unsigned al, unsigned ah, unsigned bl, unsigned bh)
 {
-    if (!(g_sass_disable & SD_OLD_MUL) &&
+    if (!(g_sass_disable & SD_OLD_MUL) && !(g_mul_disable & 2u) &&
         dh == dl + 1u && !pair_overlaps(dl, dh, al, ah, bl, bh)) {
         /* Write p00 straight into the destination pair and add the cross
          * terms to its high word. */
@@ -1355,7 +1360,7 @@ static void mul64_lo(sass_buf *s, unsigned dl, unsigned dh,
 static void mul64_hi_u(sass_buf *s, unsigned dl, unsigned dh,
                        unsigned al, unsigned ah, unsigned bl, unsigned bh)
 {
-    if (g_sass_disable & SD_OLD_MUL) {
+    if ((g_sass_disable & SD_OLD_MUL) || (g_mul_disable & 4u)) {
         imad_wide(s, TMP(0), al, bl, RZ, PT); /* p00 */
         imad_wide(s, TMP(2), al, bh, RZ, PT); /* p01 = TMP2:TMP3 */
         imad_wide(s, TMP(4), ah, bl, RZ, PT); /* p10 = TMP4:TMP5 */
@@ -1408,7 +1413,7 @@ static void mul64_hi_u(sass_buf *s, unsigned dl, unsigned dh,
 static void mul64_hi_s(sass_buf *s, unsigned dl, unsigned dh,
                        unsigned al, unsigned ah, unsigned bl, unsigned bh)
 {
-    if (g_sass_disable & SD_OLD_MUL) {
+    if ((g_sass_disable & SD_OLD_MUL) || (g_mul_disable & 8u)) {
         mul64_hi_u(s, TMP(17), TMP(18), al, ah, bl, bh);
 
         isetp(s, ISETP_LT_S32, ah, RZ, P_SIGNA, PT, PT, PT);
