@@ -616,6 +616,8 @@ static unsigned g_lat_pred = LAT_PRED;
 static unsigned g_lat_branch = LAT_BRANCH;
 static unsigned g_s2r_gap = 1u;
 static unsigned g_min_stall = 1u;
+static unsigned g_ctrl_gap = 0u;
+static unsigned g_normal_gap = 0u;
 
 static unsigned sass_env_lat(const char *name, unsigned def)
 {
@@ -639,6 +641,16 @@ static void sass_load_schedule_params(void)
     g_lat_branch = sass_env_lat("EQUIX_SASS_BRANCH_LAT", LAT_BRANCH);
     g_s2r_gap = sass_env_lat("EQUIX_SASS_S2R_GAP", 1u);
     g_min_stall = sass_env_lat("EQUIX_SASS_MIN_STALL", 1u);
+    {
+        const char *v = getenv("EQUIX_SASS_CTRL_GAP");
+        unsigned long val = (v != NULL && *v != '\0') ? strtoul(v, NULL, 0) : 0u;
+        g_ctrl_gap = (val <= 30u) ? (unsigned)val : 0u;
+    }
+    {
+        const char *v = getenv("EQUIX_SASS_NORMAL_GAP");
+        unsigned long val = (v != NULL && *v != '\0') ? strtoul(v, NULL, 0) : 0u;
+        g_normal_gap = (val <= 30u) ? (unsigned)val : 0u;
+    }
 }
 
 typedef struct {
@@ -878,6 +890,19 @@ static void decode_dep(uint64_t low, uint64_t high, dep_info *d)
             d_add_pred4(d->src_p_br, &d->n_src_p_br, guard & 7u);
         } else {
             d_add_pred(d->src_p_alu, &d->n_src_p_alu, guard & 7u);
+        }
+    }
+
+    if (d->known) {
+        unsigned is_ctrl = (op == 0x386u || op == 0x947u || op == 0x94du ||
+                            op == 0x945u || op == 0x941u || op == 0x355u);
+        unsigned is_special = (op == 0x919u || op == 0x918u);
+        if (g_ctrl_gap != 0u && is_ctrl && d->min_gap < g_ctrl_gap) {
+            d->min_gap = (uint8_t)g_ctrl_gap;
+        }
+        if (g_normal_gap != 0u && !is_ctrl && !is_special &&
+            d->min_gap < g_normal_gap) {
+            d->min_gap = (uint8_t)g_normal_gap;
         }
     }
 }
