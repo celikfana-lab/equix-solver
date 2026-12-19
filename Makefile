@@ -22,7 +22,7 @@ TOR_C := \
 
 REF_C := native/equix_shim.c $(TOR_C)
 REF_OBJS := $(patsubst %.c,$(OBJ)/%.o,$(REF_C))
-HOST_OBJS := $(REF_OBJS) $(OBJ)/src/hashx_jit.o \
+HOST_OBJS := $(REF_OBJS) $(OBJ)/src/hashx_jit.o $(OBJ)/src/sass_jit.o \
 	$(OBJ)/src/cuda_driver.o $(OBJ)/src/main.o
 
 CFLAGS ?= -O3
@@ -67,9 +67,9 @@ kernels:
 	$(NVCC) -std=c++17 -arch=sm_75 -O3 -cubin cuda/equix_kernel.cu \
 		-o kernels/equix_kernel_sm75.cubin
 
-build/tests/test_ref: $(REF_OBJS) $(OBJ)/src/hashx_jit.o tests/test_ref.c
+build/tests/test_ref: $(REF_OBJS) $(OBJ)/src/hashx_jit.o $(OBJ)/src/sass_jit.o tests/test_ref.c
 	@mkdir -p build/tests
-	$(CC) $(CFLAGS) -o $@ tests/test_ref.c $(REF_OBJS) $(OBJ)/src/hashx_jit.o
+	$(CC) $(CFLAGS) -o $@ tests/test_ref.c $(REF_OBJS) $(OBJ)/src/hashx_jit.o $(OBJ)/src/sass_jit.o
 
 build/tests/cpu_mirror: tests/cpu_mirror.cpp cuda/equix_kernel.cu libequix_ref.so
 	@mkdir -p build/tests

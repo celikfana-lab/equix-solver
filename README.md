@@ -34,6 +34,42 @@ The generated PTX is `.version 7.5` / `.target sm_75`, matching the T4.
 This is the same architecture as anubis-solver's C PTX JIT: C emits PTX, the
 driver consumes PTX.
 
+## Direct SASS path (C -> SM75 SASS -> CUBIN)
+
+The fixed-challenge solver also has a path that bypasses PTX and ptxas
+entirely. `src/sass_jit.c` emits SM75 SASS instructions directly and wraps
+them in a minimal CUDA ELF cubin:
+
+1. `src/sass_jit.c` lowers the 512-instruction HashX program, SipHash
+   expansion/finalisation and the Equi-X hash store to the Turing subset
+   `MOV`, `IMAD`, `IMAD.WIDE.U32`, `IADD3`, `IADD3.X`, `LOP3.LUT`, `SHF`,
+   `ISETP`, `PLOP3`, `S2R`, `STG`, `BRA`, `BSSY`/`BSYNC`, `EXIT` and `NOP`.
+2. It writes 128-bit instruction words plus the `.nv.info`,
+   `.nv.info.equix_hashx_jit`, `.nv.constant0.equix_hashx_jit`, `.text`
+   and symbol-table metadata needed by `cuModuleLoadData()`.
+3. The kernel uses 64 registers, no stack and no shared memory. Every
+   instruction carries an explicit stall count, and the two `S2R`
+   instructions use scoreboard 0, matching ptxas's own prologue schedule.
+
+The result is a cubin; **no PTX is generated and no driver JIT runs at solve
+time.** The checked-in emitter was validated offline with `nvdisasm` and
+`cuobjdump`, and an independent CPU interpreter of the emitted instruction
+stream reproduced Tor's HashX output for all 65,536 inputs across several
+seeds before the first GPU run.
+
+Use it with:
+
+```bash
+./bin/equix-solver solve --text 01234567890123456789 --sass
+./bin/equix-solver bench --jobs 1024 --repeats 3 --sass
+./bin/equix-solver stream --count 200 --prefetch 2 --sass
+./bin/equix-solver stream --count 13 --prefetch 2 --sass --debug-hashes
+```
+
+`stream --sass --debug-hashes` compares every generated HashX table against
+Tor's CPU HashX before the reducer runs, so it is the quickest first check on
+a new GPU/driver.
+
 ### Why Tor mode does not JIT per nonce
 
 In Tor's PoW the nonce is inside the Equi-X challenge, so every nonce is a new
@@ -71,11 +107,11 @@ bench sequence.
 ## CLI
 
 ```text
-equix-solver solve --text STRING | --challenge HEX [--cpu|--interpret] [--device N]
+equix-solver solve --text STRING | --challenge HEX [--cpu|--interpret|--sass] [--device N]
 equix-solver verify --challenge HEX --solution HEX
 equix-solver tor --blinded-id HEX --seed HEX --effort N [--nonce HEX] [--json]
-equix-solver stream [--count N] [--prefetch N]
-equix-solver bench [--challenge HEX] [--jobs N] [--repeats N]
+equix-solver stream [--count N] [--prefetch N] [--sass]
+equix-solver bench [--challenge HEX] [--jobs N] [--repeats N] [--sass]
 ```
 
 * `solve` without a mode flag uses the C-emitted HashX PTX JIT and verifies
@@ -83,18 +119,21 @@ equix-solver bench [--challenge HEX] [--jobs N] [--repeats N]
 * `solve --interpret` uses the precompiled interpreter CUBIN: it uploads the
   512-instruction HashX program as input data and the CUBIN executes it. No
   PTX JIT and no compiler are involved.
+* `solve --sass` uses the direct SM75 SASS emitter and loads the generated
+  cubin with `cuModuleLoadData()`. No PTX is produced.
 * `solve --cpu` is Tor's reference C solver (compiled HashX).
 * `tor` starts from a random 16-byte nonce unless `--nonce` is supplied and
   increments it as a little-endian integer, exactly like Tor. It checks the
   solution on both GPU and CPU before returning it.
-* `bench` reports the C-emitted PTX JIT hash kernel's real hash rate
+* `bench` reports the hash kernel's real hash rate (PTX JIT by default, direct
+  SASS with `--sass`)
   (`hash_kernel_hashes_per_s`), the reducer's jobs/s, and the reducer's
   hash-equivalent rate. The hash kernel is run once for the fixed challenge,
   then the reducer reuses that hash table for all jobs, so the two rates
   measure different stages.
 * `stream --count 200` solves 200 distinct consecutive nonces with a live
   producer/consumer pipeline. The producer thread builds the next challenge's
-  HashX program, emits its PTX and asks the driver to JIT/load it while the
+  HashX program, emits its PTX or direct SASS cubin and loads it while the
   consumer thread runs the previous challenge on the GPU. A bounded
   `--prefetch` queue means nothing is pre-generated as a batch.
   Add `--debug-hashes` to compare the JIT hash table against Tor's CPU HashX
@@ -120,7 +159,8 @@ equix-solver bench [--challenge HEX] [--jobs N] [--repeats N]
 `make test` builds and runs:
 
 * `tests/test_ref.c` — Tor reference vectors, HashX export, Tor BLAKE2b-4
-  vectors, and a non-empty C PTX emitter check.
+  vectors, a non-empty C PTX emitter check, and an ELF/CUBIN check for the
+  direct SASS emitter.
 * `tests/cpu_mirror.cpp` — includes the real `cuda/equix_kernel.cu` with a
   small CUDA compatibility layer and runs `solve_one` on 96 pthreads (three
   warps). It checks HashX against Tor's C HashX, verifies every solution with

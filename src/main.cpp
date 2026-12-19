@@ -12,6 +12,7 @@
 
 #include "cuda_driver.hpp"
 #include "hashx_jit.h"
+#include "sass_jit.h"
 #include "paths.hpp"
 
 #include "../native/equix_shim.h"
@@ -265,7 +266,8 @@ bool launch_hash_kernel(equix::Cuda &cuda, void *fn, const uint64_t keys[4],
 bool jit_hashes(equix::Cuda &cuda, Ref &ref, const std::vector<uint8_t> &challenge,
                 uint64_t d_hashes, equix::CudaModule &jit_mod, std::string &err,
                 double *hash_ms, int hash_repeats = 1,
-                std::vector<double> *hash_times = nullptr)
+                std::vector<double> *hash_times = nullptr,
+                bool use_sass = false)
 {
     uint64_t keys[4], prog[512];
     uint32_t n = 0;
@@ -274,14 +276,26 @@ bool jit_hashes(equix::Cuda &cuda, Ref &ref, const std::vector<uint8_t> &challen
         err = "HashX rejected the challenge seed";
         return false;
     }
-    size_t ptx_len = 0;
-    char *ptx = equix_hashx_ptx_generate(keys, prog, &ptx_len);
-    if (ptx == nullptr) {
-        err = "C PTX emitter failed";
-        return false;
+    bool ok = false;
+    if (use_sass) {
+        size_t cubin_len = 0;
+        char *cubin = equix_hashx_sass_generate(keys, prog, &cubin_len);
+        if (cubin == nullptr) {
+            err = "direct SASS emitter failed";
+            return false;
+        }
+        ok = cuda.load_module_data(cubin, cubin_len, jit_mod, err);
+        equix_hashx_sass_free(cubin);
+    } else {
+        size_t ptx_len = 0;
+        char *ptx = equix_hashx_ptx_generate(keys, prog, &ptx_len);
+        if (ptx == nullptr) {
+            err = "C PTX emitter failed";
+            return false;
+        }
+        ok = cuda.load_module_text(std::string(ptx, ptx_len), jit_mod, err);
+        equix_hashx_ptx_free(ptx);
     }
-    bool ok = cuda.load_module_text(std::string(ptx, ptx_len), jit_mod, err);
-    equix_hashx_ptx_free(ptx);
     if (!ok) {
         return false;
     }
@@ -412,8 +426,10 @@ int cmd_solve(int argc, char **argv)
         return fail(err);
     }
     equix::CudaModule jit;
+    bool use_sass = has_flag(argc, argv, "--sass");
     double hash_ms = 0.0;
-    if (!jit_hashes(cuda, ref, challenge, d_hashes, jit, err, &hash_ms)) {
+    if (!jit_hashes(cuda, ref, challenge, d_hashes, jit, err, &hash_ms,
+                    1, nullptr, use_sass)) {
         return fail(err);
     }
     if (!cuda.zero(d_results, RESULT_SIZE, err)) {
@@ -440,7 +456,9 @@ int cmd_solve(int argc, char **argv)
         std::cout << idx_text(result.idx[i]) << "\n";
     }
     std::cerr << count << " solution(s) (GPU: " << cuda.info()
-              << ", C-emitted HashX PTX, hash " << hash_ms
+              << (use_sass ? ", C-emitted HashX SASS (direct CUBIN)"
+                           : ", C-emitted HashX PTX")
+              << ", hash " << hash_ms
               << " ms, reduce " << reduce_ms << " ms)\n";
     cuda.unload_module(jit);
     cuda.free_mem(d_results, err);
@@ -687,6 +705,7 @@ int cmd_stream(int argc, char **argv)
     int device = std::atoi(arg_value(argc, argv, "--device", "0").c_str());
     bool verbose = has_flag(argc, argv, "--verbose");
     bool debug_hashes = has_flag(argc, argv, "--debug-hashes");
+    bool use_sass = has_flag(argc, argv, "--sass");
 
     std::vector<uint8_t> id(32), seed(32), prefix;
     for (int i = 0; i < 32; i++) {
@@ -773,22 +792,46 @@ int cmd_stream(int argc, char **argv)
                 item.error = true;
                 item.err = "HashX rejected a stream challenge seed";
             } else {
-                size_t ptx_len = 0;
-                char *ptx = equix_hashx_ptx_generate(item.keys, prog, &ptx_len);
-                if (ptx == nullptr) {
-                    item.error = true;
-                    item.err = "C PTX emitter failed in stream producer";
-                } else {
-                    if (!cuda.load_module_text(std::string(ptx, ptx_len),
-                                               item.mod, perr)) {
+                if (use_sass) {
+                    size_t cubin_len = 0;
+                    char *cubin = equix_hashx_sass_generate(item.keys, prog,
+                                                            &cubin_len);
+                    if (cubin == nullptr) {
                         item.error = true;
-                        item.err = perr;
-                    } else if (!cuda.get_function(item.mod, "equix_hashx_jit",
-                                                  item.fn, perr)) {
-                        item.error = true;
-                        item.err = perr;
+                        item.err = "direct SASS emitter failed in stream producer";
+                    } else {
+                        if (!cuda.load_module_data(cubin, cubin_len, item.mod,
+                                                   perr)) {
+                            item.error = true;
+                            item.err = perr;
+                        } else if (!cuda.get_function(item.mod,
+                                                      "equix_hashx_jit",
+                                                      item.fn, perr)) {
+                            item.error = true;
+                            item.err = perr;
+                        }
+                        equix_hashx_sass_free(cubin);
                     }
-                    equix_hashx_ptx_free(ptx);
+                } else {
+                    size_t ptx_len = 0;
+                    char *ptx = equix_hashx_ptx_generate(item.keys, prog,
+                                                         &ptx_len);
+                    if (ptx == nullptr) {
+                        item.error = true;
+                        item.err = "C PTX emitter failed in stream producer";
+                    } else {
+                        if (!cuda.load_module_text(std::string(ptx, ptx_len),
+                                                   item.mod, perr)) {
+                            item.error = true;
+                            item.err = perr;
+                        } else if (!cuda.get_function(item.mod,
+                                                      "equix_hashx_jit",
+                                                      item.fn, perr)) {
+                            item.error = true;
+                            item.err = perr;
+                        }
+                        equix_hashx_ptx_free(ptx);
+                    }
                 }
             }
             {
@@ -969,7 +1012,9 @@ int cmd_stream(int argc, char **argv)
               << "  \"hash_kernel_ms_total\": " << hash_total_ms << ",\n"
               << "  \"reducer_ms_total\": " << reducer_total_ms << ",\n"
               << "  \"prefetch\": " << prefetch << ",\n"
-              << "  \"mode\": \"live producer: HashX + C PTX + driver JIT overlaps GPU solve\"\n"
+              << "  \"mode\": \"live producer: HashX + C "
+              << (use_sass ? "direct SASS/CUBIN" : "PTX + driver JIT")
+              << " overlaps GPU solve\"\n"
               << "}\n";
     return 0;
 }
@@ -997,6 +1042,7 @@ int cmd_bench(int argc, char **argv)
     jobs = std::max(1, std::min<int>(jobs, (int)MAX_JOBS));
     int device = std::atoi(arg_value(argc, argv, "--device", "0").c_str());
     bool verbose = has_flag(argc, argv, "--verbose");
+    bool use_sass = has_flag(argc, argv, "--sass");
 
     Ref ref;
     if (ref.ctx == nullptr) {
@@ -1029,7 +1075,7 @@ int cmd_bench(int argc, char **argv)
     double hash_ms = 0.0;
     std::vector<double> hash_times;
     if (!jit_hashes(cuda, ref, challenge, d_hashes, jit, err, &hash_ms,
-                    std::max(5, repeats), &hash_times)) {
+                    std::max(5, repeats), &hash_times, use_sass)) {
         return fail(err);
     }
     std::vector<double> times;
@@ -1095,11 +1141,11 @@ void usage(const char *argv0)
 {
     std::cerr
         << "Usage:\n"
-        << "  " << argv0 << " solve --text STRING | --challenge HEX [--cpu|--interpret]\n"
+        << "  " << argv0 << " solve --text STRING | --challenge HEX [--cpu|--interpret|--sass]\n"
         << "  " << argv0 << " verify --challenge HEX --solution HEX\n"
         << "  " << argv0 << " tor --blinded-id HEX --seed HEX --effort N [--json]\n"
-        << "  " << argv0 << " stream [--count N] [--prefetch N]\n"
-        << "  " << argv0 << " bench [--challenge HEX] [--jobs N] [--repeats N]\n"
+        << "  " << argv0 << " stream [--count N] [--prefetch N] [--sass]\n"
+        << "  " << argv0 << " bench [--challenge HEX] [--jobs N] [--repeats N] [--sass]\n"
         << "Common options: --device N --verbose\n";
 }
 

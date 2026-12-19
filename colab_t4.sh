@@ -21,3 +21,15 @@ echo "== Fixed-challenge C-emitted PTX JIT throughput =="
 echo
 echo "== 200 distinct challenges, live JIT pipeline =="
 ./bin/equix-solver stream --count 200 --prefetch 2
+
+echo
+echo "== Direct SM75 SASS cubin, full HashX table check =="
+./bin/equix-solver stream --count 13 --prefetch 2 --sass --debug-hashes
+
+echo
+echo "== Fixed-challenge direct SASS hash throughput =="
+./bin/equix-solver bench --jobs 1024 --repeats 3 --sass
+
+echo
+echo "== 200 distinct challenges, live direct-SASS pipeline =="
+./bin/equix-solver stream --count 200 --prefetch 2 --sass

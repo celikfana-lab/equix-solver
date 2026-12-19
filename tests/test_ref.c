@@ -2,6 +2,7 @@
 
 #include "../native/equix_shim.h"
 #include "../src/hashx_jit.h"
+#include "../src/sass_jit.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,6 +87,16 @@ int main(void)
             CHECK(strstr(ptx, "BB_TGT_") != NULL);
             CHECK(strstr(ptx, "st.global.u64") != NULL);
             equix_hashx_ptx_free(ptx);
+        }
+
+        size_t cubin_len = 0;
+        char *cubin = equix_hashx_sass_generate(keys, prog, &cubin_len);
+        CHECK(cubin != NULL);
+        if (cubin != NULL) {
+            CHECK(cubin_len > 1000);
+            CHECK((unsigned char)cubin[0] == 0x7f);
+            CHECK(memcmp(cubin + 1, "ELF", 3) == 0);
+            equix_hashx_sass_free(cubin);
         }
     }
 
