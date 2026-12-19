@@ -603,6 +603,7 @@ static void nop(sass_buf *s)
  *   - register-to-register MOV result: 10 cycles
  *   - IMAD.WIDE result:         8 cycles
  *   - predicate result:         4 cycles for ALU/predicate consumers,
+ *                              12 cycles before an ALU guard,
  *                              14 cycles before a branch/exit guard
  *
  * S2R is variable-latency and already uses write scoreboard 0 with a wait
@@ -613,6 +614,7 @@ static void nop(sass_buf *s)
 #define LAT_WIDE  8u
 #define LAT_PRED  4u
 #define LAT_BRANCH 14u
+#define LAT_GUARD 12u
 #define LAT_MOV_REG 10u
 
 /* Optional runtime overrides for diagnosing hardware latency assumptions. */
@@ -620,6 +622,7 @@ static unsigned g_lat_alu = LAT_ALU;
 static unsigned g_lat_wide = LAT_WIDE;
 static unsigned g_lat_pred = LAT_PRED;
 static unsigned g_lat_branch = LAT_BRANCH;
+static unsigned g_lat_guard = LAT_GUARD;
 static unsigned g_lat_mov_reg = LAT_MOV_REG;
 static unsigned g_s2r_gap = 1u;
 static unsigned g_min_stall = 1u;
@@ -649,6 +652,7 @@ static void sass_load_schedule_params(void)
     g_lat_wide = sass_env_lat("EQUIX_SASS_WIDE_LAT", LAT_WIDE);
     g_lat_pred = sass_env_lat("EQUIX_SASS_PRED_LAT", LAT_PRED);
     g_lat_branch = sass_env_lat("EQUIX_SASS_BRANCH_LAT", LAT_BRANCH);
+    g_lat_guard = sass_env_lat("EQUIX_SASS_GUARD_LAT", LAT_GUARD);
     g_lat_mov_reg = sass_env_lat("EQUIX_SASS_MOVREG_LAT", LAT_MOV_REG);
     g_s2r_gap = sass_env_lat("EQUIX_SASS_S2R_GAP", 1u);
     g_min_stall = sass_env_lat("EQUIX_SASS_MIN_STALL", 1u);
@@ -699,6 +703,7 @@ typedef struct {
     uint8_t src_reg[8];    unsigned n_src_reg;
     uint8_t src_p_alu[8];  unsigned n_src_p_alu;
     uint8_t src_p_br[4];   unsigned n_src_p_br;
+    uint8_t src_p_guard[4]; unsigned n_src_p_guard;
     uint8_t dst_reg[4];    unsigned n_dst_reg;
     uint8_t dst_pred[4];   unsigned n_dst_pred;
     uint8_t reg_lat;
@@ -940,7 +945,7 @@ static void decode_dep(uint64_t low, uint64_t high, dep_info *d)
         if (branch_guard) {
             d_add_pred4(d->src_p_br, &d->n_src_p_br, guard & 7u);
         } else {
-            d_add_pred(d->src_p_alu, &d->n_src_p_alu, guard & 7u);
+            d_add_pred4(d->src_p_guard, &d->n_src_p_guard, guard & 7u);
         }
     }
 
@@ -979,6 +984,7 @@ static int schedule_code(sass_buf *s)
     dep_info *deps;
     uint32_t ready_reg[256];
     uint32_t ready_p_alu[8];
+    uint32_t ready_p_guard[8];
     uint32_t ready_p_br[8];
     uint32_t prev_issue = 0;
     unsigned prev_gap = 1;
@@ -1001,6 +1007,7 @@ static int schedule_code(sass_buf *s)
 
     memset(ready_reg, 0, sizeof(ready_reg));
     memset(ready_p_alu, 0, sizeof(ready_p_alu));
+    memset(ready_p_guard, 0, sizeof(ready_p_guard));
     memset(ready_p_br, 0, sizeof(ready_p_br));
 
     for (i = 0; i < s->n; i++) {
@@ -1017,6 +1024,12 @@ static int schedule_code(sass_buf *s)
         }
         for (j = 0; j < d->n_src_p_alu; j++) {
             uint32_t r = ready_p_alu[d->src_p_alu[j]];
+            if (r > need) {
+                need = r;
+            }
+        }
+        for (j = 0; j < d->n_src_p_guard; j++) {
+            uint32_t r = ready_p_guard[d->src_p_guard[j]];
             if (r > need) {
                 need = r;
             }
@@ -1060,6 +1073,7 @@ static int schedule_code(sass_buf *s)
         }
         for (j = 0; j < d->n_dst_pred; j++) {
             ready_p_alu[d->dst_pred[j]] = issue + g_lat_pred;
+            ready_p_guard[d->dst_pred[j]] = issue + g_lat_guard;
             ready_p_br[d->dst_pred[j]] = issue + g_lat_branch;
         }
 
