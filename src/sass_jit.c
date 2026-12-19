@@ -326,10 +326,11 @@ static void iadd3x(sass_buf *s, unsigned rd, unsigned ra, unsigned rb,
     low = field(low, 32, 8, rb);
     high = field(high, 0, 8, rc);
     high = field(high, 87 - 64, 3, cin);
-    high = field(high, 77 - 64, 3, cout);
-    /* ptxas spells the discarded carry-out "!PT"; bit 80 is its
-     * predicate-negation bit. */
-    high = field(high, 16, 1, (cout == PT) ? 1u : 0u);
+    high = field(high, 81 - 64, 3, cout); /* Pu: carry-out */
+    /* Pq is a second carry-in; our arithmetic never needs it, so pass
+     * !PT (false) by setting bit 80, the Pq negation bit. */
+    high = field(high, 77 - 64, 3, PT);
+    high = field(high, 16, 1, 1);
     emit(s, low, high, guard);
 }
 
@@ -359,8 +360,9 @@ static void iadd3x_inv_b(sass_buf *s, unsigned rd, unsigned ra, unsigned rb,
     low = field(low, 63, 1, 1); /* ~Rb */
     high = field(high, 0, 8, rc);
     high = field(high, 87 - 64, 3, cin);
-    high = field(high, 77 - 64, 3, cout);
-    high = field(high, 16, 1, (cout == PT) ? 1u : 0u);
+    high = field(high, 81 - 64, 3, cout);
+    high = field(high, 77 - 64, 3, PT);
+    high = field(high, 16, 1, 1);
     emit(s, low, high, guard);
 }
 
@@ -387,8 +389,9 @@ static void iadd3x_c(sass_buf *s, unsigned rd, unsigned ra, uint32_t byte_off,
     low = field(low, 40, 8, (byte_off >> 2) & 0xffu);
     high = field(high, 0, 8, rc);
     high = field(high, 87 - 64, 3, cin);
-    high = field(high, 77 - 64, 3, cout);
-    high = field(high, 16, 1, (cout == PT) ? 1u : 0u);
+    high = field(high, 81 - 64, 3, cout);
+    high = field(high, 77 - 64, 3, PT);
+    high = field(high, 16, 1, 1);
     emit(s, low, high, guard);
 }
 
@@ -415,8 +418,9 @@ static void iadd3x_imm(sass_buf *s, unsigned rd, unsigned ra, uint32_t imm,
     low = field(low, 32, 32, imm);
     high = field(high, 0, 8, rc);
     high = field(high, 87 - 64, 3, cin);
-    high = field(high, 77 - 64, 3, cout);
-    high = field(high, 16, 1, (cout == PT) ? 1u : 0u);
+    high = field(high, 81 - 64, 3, cout);
+    high = field(high, 77 - 64, 3, PT);
+    high = field(high, 16, 1, 1);
     emit(s, low, high, guard);
 }
 
@@ -812,7 +816,6 @@ static void decode_dep(uint64_t low, uint64_t high, dep_info *d)
     case 0xa10u: /* IADD3 / IADD3.X, constant B */
     case 0x810u: { /* IADD3 / IADD3.X, immediate B */
         unsigned is_x = (unsigned)((high >> 10) & 1u);
-        unsigned cout;
         d_add_dst_reg(d, (unsigned)((low >> 16) & 0xffu));
         d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 24) & 0xffu));
         if (op == 0x210u) {
@@ -820,17 +823,17 @@ static void decode_dep(uint64_t low, uint64_t high, dep_info *d)
         }
         d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((high >> 0) & 0xffu));
         if (is_x) {
-            unsigned cin = (unsigned)((high >> 23) & 7u);
+            unsigned pp = (unsigned)((high >> 23) & 7u);
             unsigned pq = (unsigned)((high >> 13) & 7u);
-            /* Pp is an in/out carry predicate: the carry-out is written
-             * back to the same predicate register used for carry-in.
-             * Pq is a second carry-in predicate (normally !PT/false). */
-            d_add_pred(d->src_p_alu, &d->n_src_p_alu, cin);
-            d_add_dst_pred(d, cin);
+            /* Pp and Pq are the two carry-in predicates.  Pu and Pv are
+             * the two carry-out predicates (bit 32 and bit 33 of the sum). */
+            d_add_pred(d->src_p_alu, &d->n_src_p_alu, pp);
             d_add_pred(d->src_p_alu, &d->n_src_p_alu, pq);
+            d_add_dst_pred(d, (unsigned)((high >> 17) & 7u));
+            d_add_dst_pred(d, (unsigned)((high >> 20) & 7u));
         } else {
-            cout = (unsigned)((high >> 17) & 7u);
-            d_add_dst_pred(d, cout);
+            d_add_dst_pred(d, (unsigned)((high >> 17) & 7u));
+            d_add_dst_pred(d, (unsigned)((high >> 20) & 7u));
         }
         d->known = 1u;
         break;
@@ -1407,11 +1410,11 @@ static void mul64_hi_u(sass_buf *s, unsigned dl, unsigned dh,
      * fold the two carry predicates into the high word with IADD3.X.
      */
     iadd3(s, TMP(8), TMP(2), TMP(4), RZ, P_CARRY, PT);
-    iadd3x(s, TMP(9), TMP(3), TMP(5), RZ, P_CARRY, PT, PT);
+    iadd3x(s, TMP(9), TMP(3), TMP(5), RZ, P_CARRY, P_CARRY2, PT);
     iadd3(s, TMP(10), TMP(1), TMP(8), RZ, P_CARRY3, PT);
-    iadd3x(s, dl, TMP(6), TMP(9), RZ, P_CARRY3, PT, PT);
-    iadd3x(s, dh, TMP(7), RZ, RZ, P_CARRY, PT, PT);
-    iadd3x(s, dh, dh, RZ, RZ, P_CARRY3, PT, PT);
+    iadd3x(s, dl, TMP(6), TMP(9), RZ, P_CARRY3, P_CARRY4, PT);
+    iadd3x(s, dh, TMP(7), RZ, RZ, P_CARRY2, PT, PT);
+    iadd3x(s, dh, dh, RZ, RZ, P_CARRY4, PT, PT);
 }
 
 /* dst = high 64 bits of the signed product a*b. */
