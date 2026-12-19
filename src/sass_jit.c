@@ -821,12 +821,17 @@ static void decode_dep(uint64_t low, uint64_t high, dep_info *d)
         d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((high >> 0) & 0xffu));
         if (is_x) {
             unsigned cin = (unsigned)((high >> 23) & 7u);
-            cout = (unsigned)((high >> 13) & 7u);
+            unsigned pq = (unsigned)((high >> 13) & 7u);
+            /* Pp is an in/out carry predicate: the carry-out is written
+             * back to the same predicate register used for carry-in.
+             * Pq is a second carry-in predicate (normally !PT/false). */
             d_add_pred(d->src_p_alu, &d->n_src_p_alu, cin);
+            d_add_dst_pred(d, cin);
+            d_add_pred(d->src_p_alu, &d->n_src_p_alu, pq);
         } else {
             cout = (unsigned)((high >> 17) & 7u);
+            d_add_dst_pred(d, cout);
         }
-        d_add_dst_pred(d, cout);
         d->known = 1u;
         break;
     }
@@ -1402,11 +1407,11 @@ static void mul64_hi_u(sass_buf *s, unsigned dl, unsigned dh,
      * fold the two carry predicates into the high word with IADD3.X.
      */
     iadd3(s, TMP(8), TMP(2), TMP(4), RZ, P_CARRY, PT);
-    iadd3x(s, TMP(9), TMP(3), TMP(5), RZ, P_CARRY, P_CARRY2, PT);
+    iadd3x(s, TMP(9), TMP(3), TMP(5), RZ, P_CARRY, PT, PT);
     iadd3(s, TMP(10), TMP(1), TMP(8), RZ, P_CARRY3, PT);
-    iadd3x(s, dl, TMP(6), TMP(9), RZ, P_CARRY3, P_CARRY4, PT);
-    iadd3x(s, dh, TMP(7), RZ, RZ, P_CARRY2, PT, PT);
-    iadd3x(s, dh, dh, RZ, RZ, P_CARRY4, PT, PT);
+    iadd3x(s, dl, TMP(6), TMP(9), RZ, P_CARRY3, PT, PT);
+    iadd3x(s, dh, TMP(7), RZ, RZ, P_CARRY, PT, PT);
+    iadd3x(s, dh, dh, RZ, RZ, P_CARRY3, PT, PT);
 }
 
 /* dst = high 64 bits of the signed product a*b. */
