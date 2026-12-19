@@ -75,7 +75,17 @@ enum {
     R_TMP_BASE = 40
 };
 
-#define TMP(n) (R_TMP_BASE + (n))
+/* Compact temp map.  R3-R13 and R15 are free once the prologue has run;
+ * R16-R23 (the SipHash v registers) are dead during the 512 HashX ops, so
+ * the high temps can live there.  This keeps the high-water register at
+ * R39 and lets the kernel declare 40 registers. */
+static const uint8_t tmp_reg_map[19] = {
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15,
+    16, 17, 18, 19, 20, 21, 22
+};
+#define TMP(n) (tmp_reg_map[(n)])
+
+#define NUM_REGS 40u
 
 /* Predicates. */
 enum { P_CARRY = 0, P_CARRY2 = 1, P_CARRY3 = 2, P_CARRY4 = 3,
@@ -210,6 +220,18 @@ static void imad(sass_buf *s, unsigned rd, unsigned ra, unsigned rb,
     emit_ctrl(s, low, high, guard, wait, 7);
 }
 
+static void imad_c(sass_buf *s, unsigned rd, unsigned ra, uint32_t byte_off,
+                   unsigned rc, unsigned guard, unsigned wait)
+{
+    uint64_t low = 0x0000000000007a24ULL;
+    uint64_t high = 0x00000000078e0000ULL;
+    low = field(low, 16, 8, rd);
+    low = field(low, 24, 8, ra);
+    low = field(low, 40, 8, (byte_off >> 2) & 0xffu);
+    high = field(high, 0, 8, rc);
+    emit_ctrl(s, low, high, guard, wait, 7);
+}
+
 static void imad_wide(sass_buf *s, unsigned rd, unsigned ra, unsigned rb,
                       unsigned rc, unsigned guard)
 {
@@ -219,6 +241,18 @@ static void imad_wide(sass_buf *s, unsigned rd, unsigned ra, unsigned rb,
     low = field(low, 24, 8, ra);
     low = field(low, 32, 8, rb);
     high = field(high, 0, 8, rc);
+    emit(s, low, high, guard);
+}
+
+static void imad_wide_c(sass_buf *s, unsigned rd, unsigned ra, unsigned rb,
+                        uint32_t byte_off, unsigned guard)
+{
+    uint64_t low = 0x0000000000007625ULL;
+    uint64_t high = 0x00000000078e0000ULL;
+    low = field(low, 16, 8, rd);
+    low = field(low, 24, 8, ra);
+    low = field(low, 40, 8, (byte_off >> 2) & 0xffu);
+    high = field(high, 0, 8, rb);
     emit(s, low, high, guard);
 }
 
@@ -252,6 +286,93 @@ static void iadd3x(sass_buf *s, unsigned rd, unsigned ra, unsigned rb,
     emit(s, low, high, guard);
 }
 
+static void iadd3_neg_b(sass_buf *s, unsigned rd, unsigned ra, unsigned rb,
+                        unsigned rc, unsigned cout, unsigned guard)
+{
+    uint64_t low = 0x0000000000007210ULL;
+    uint64_t high = 0x0000000007f1e000ULL;
+    low = field(low, 16, 8, rd);
+    low = field(low, 24, 8, ra);
+    low = field(low, 32, 8, rb);
+    low = field(low, 63, 1, 1); /* -Rb */
+    high = field(high, 0, 8, rc);
+    high = field(high, 81 - 64, 3, cout);
+    emit(s, low, high, guard);
+}
+
+static void iadd3x_inv_b(sass_buf *s, unsigned rd, unsigned ra, unsigned rb,
+                         unsigned rc, unsigned cin, unsigned cout,
+                         unsigned guard)
+{
+    uint64_t low = 0x0000000000007210ULL;
+    uint64_t high = 0x00000000007e0400ULL;
+    low = field(low, 16, 8, rd);
+    low = field(low, 24, 8, ra);
+    low = field(low, 32, 8, rb);
+    low = field(low, 63, 1, 1); /* ~Rb */
+    high = field(high, 0, 8, rc);
+    high = field(high, 87 - 64, 3, cin);
+    high = field(high, 77 - 64, 3, cout);
+    high = field(high, 16, 1, (cout == PT) ? 1u : 0u);
+    emit(s, low, high, guard);
+}
+
+static void iadd3_c(sass_buf *s, unsigned rd, unsigned ra, uint32_t byte_off,
+                    unsigned rc, unsigned cout, unsigned guard)
+{
+    uint64_t low = 0x0000000000007a10ULL;
+    uint64_t high = 0x0000000007f1e000ULL;
+    low = field(low, 16, 8, rd);
+    low = field(low, 24, 8, ra);
+    low = field(low, 40, 8, (byte_off >> 2) & 0xffu);
+    high = field(high, 0, 8, rc);
+    high = field(high, 81 - 64, 3, cout);
+    emit(s, low, high, guard);
+}
+
+static void iadd3x_c(sass_buf *s, unsigned rd, unsigned ra, uint32_t byte_off,
+                     unsigned rc, unsigned cin, unsigned cout, unsigned guard)
+{
+    uint64_t low = 0x0000000000007a10ULL;
+    uint64_t high = 0x00000000007e0400ULL;
+    low = field(low, 16, 8, rd);
+    low = field(low, 24, 8, ra);
+    low = field(low, 40, 8, (byte_off >> 2) & 0xffu);
+    high = field(high, 0, 8, rc);
+    high = field(high, 87 - 64, 3, cin);
+    high = field(high, 77 - 64, 3, cout);
+    high = field(high, 16, 1, (cout == PT) ? 1u : 0u);
+    emit(s, low, high, guard);
+}
+
+static void iadd3_imm(sass_buf *s, unsigned rd, unsigned ra, uint32_t imm,
+                      unsigned rc, unsigned cout, unsigned guard)
+{
+    uint64_t low = 0x0000000000007810ULL;
+    uint64_t high = 0x0000000007f1e000ULL;
+    low = field(low, 16, 8, rd);
+    low = field(low, 24, 8, ra);
+    low = field(low, 32, 32, imm);
+    high = field(high, 0, 8, rc);
+    high = field(high, 81 - 64, 3, cout);
+    emit(s, low, high, guard);
+}
+
+static void iadd3x_imm(sass_buf *s, unsigned rd, unsigned ra, uint32_t imm,
+                       unsigned rc, unsigned cin, unsigned cout, unsigned guard)
+{
+    uint64_t low = 0x0000000000007810ULL;
+    uint64_t high = 0x00000000007e0400ULL;
+    low = field(low, 16, 8, rd);
+    low = field(low, 24, 8, ra);
+    low = field(low, 32, 32, imm);
+    high = field(high, 0, 8, rc);
+    high = field(high, 87 - 64, 3, cin);
+    high = field(high, 77 - 64, 3, cout);
+    high = field(high, 16, 1, (cout == PT) ? 1u : 0u);
+    emit(s, low, high, guard);
+}
+
 static void lop3(sass_buf *s, unsigned rd, unsigned ra, unsigned rb,
                  unsigned rc, unsigned lut, unsigned guard)
 {
@@ -262,6 +383,34 @@ static void lop3(sass_buf *s, unsigned rd, unsigned ra, unsigned rb,
     low = field(low, 32, 8, rb);
     high = field(high, 0, 8, rc);
     high = field(high, 8, 8, lut); /* bits 72..79 */
+    emit(s, low, high, guard);
+}
+
+static void lop3_imm(sass_buf *s, unsigned rd, unsigned ra, uint32_t imm,
+                     unsigned rc, unsigned lut, unsigned guard)
+{
+    uint64_t low = 0x0000000000007812ULL;
+    uint64_t high = 0x00000000078e0000ULL;
+    low = field(low, 16, 8, rd);
+    low = field(low, 24, 8, ra);
+    low = field(low, 32, 32, imm);
+    high = field(high, 0, 8, rc);
+    high = field(high, 8, 8, lut);
+    emit(s, low, high, guard);
+}
+
+static void lop3_imm_pred(sass_buf *s, unsigned pdest, unsigned rd,
+                          unsigned ra, uint32_t imm, unsigned rc,
+                          unsigned lut, unsigned guard)
+{
+    uint64_t low = 0x0000000000007812ULL;
+    uint64_t high = 0x00000000078e0000ULL;
+    low = field(low, 16, 8, rd);
+    low = field(low, 24, 8, ra);
+    low = field(low, 32, 32, imm);
+    high = field(high, 0, 8, rc);
+    high = field(high, 8, 8, lut);
+    high = field(high, 81 - 64, 3, pdest);
     emit(s, low, high, guard);
 }
 
@@ -277,6 +426,18 @@ static void shf(sass_buf *s, unsigned rd, unsigned ra, unsigned shift,
     emit(s, low, high, guard);
 }
 
+static void prmt(sass_buf *s, unsigned rd, unsigned ra, uint16_t selector,
+                 unsigned rb, unsigned guard)
+{
+    uint64_t low = 0x0000000000007816ULL;
+    uint64_t high = 0x0000000000000000ULL;
+    low = field(low, 16, 8, rd);
+    low = field(low, 24, 8, ra);
+    low = field(low, 32, 16, selector);
+    high = field(high, 0, 8, rb);
+    emit(s, low, high, guard);
+}
+
 static void isetp(sass_buf *s, unsigned variant, unsigned ra, unsigned rb,
                   unsigned pout, unsigned pout2, unsigned pin, unsigned guard)
 {
@@ -284,6 +445,19 @@ static void isetp(sass_buf *s, unsigned variant, unsigned ra, unsigned rb,
     uint64_t high = variant;
     low = field(low, 24, 8, ra);
     low = field(low, 32, 8, rb);
+    high = field(high, 81 - 64, 3, pout);
+    high = field(high, 84 - 64, 3, pout2);
+    high = field(high, 87 - 64, 3, pin);
+    emit(s, low, high, guard);
+}
+
+static void isetp_c(sass_buf *s, unsigned variant, unsigned ra, uint32_t byte_off,
+                    unsigned pout, unsigned pout2, unsigned pin, unsigned guard)
+{
+    uint64_t low = 0x0000000000007a0cULL;
+    uint64_t high = variant;
+    low = field(low, 24, 8, ra);
+    low = field(low, 40, 8, (byte_off >> 2) & 0xffu);
     high = field(high, 81 - 64, 3, pout);
     high = field(high, 84 - 64, 3, pout2);
     high = field(high, 87 - 64, 3, pin);
@@ -365,6 +539,366 @@ static void nop(sass_buf *s)
 }
 
 /* ------------------------------------------------------------------ */
+/* Dependency-aware control-word scheduler                            */
+/* ------------------------------------------------------------------ */
+/*
+ * ptxas does not put stall=11 on every instruction.  It uses back-to-back
+ * issue for independent instructions and waits only where a consumer needs a
+ * producer's result.  We keep the emitted instruction order fixed and only
+ * rewrite the stall/yield bits in the 128-bit control word.
+ *
+ * The fixed-latency model is deliberately conservative:
+ *   - normal ALU / move result: 6 cycles
+ *   - IMAD.WIDE result:         8 cycles
+ *   - predicate result:         4 cycles for ALU/predicate consumers,
+ *                              12 cycles before a branch/exit guard
+ *
+ * S2R is variable-latency and already uses write scoreboard 0 with a wait
+ * mask on its consumer.  We do not add a fixed wait for its register result.
+ */
+
+#define LAT_ALU   6u
+#define LAT_WIDE  8u
+#define LAT_PRED  4u
+#define LAT_BRANCH 12u
+
+typedef struct {
+    uint8_t src_reg[8];    unsigned n_src_reg;
+    uint8_t src_p_alu[8];  unsigned n_src_p_alu;
+    uint8_t src_p_br[4];   unsigned n_src_p_br;
+    uint8_t dst_reg[4];    unsigned n_dst_reg;
+    uint8_t dst_pred[4];   unsigned n_dst_pred;
+    uint8_t reg_lat;
+    uint8_t min_gap;
+    uint8_t known;
+} dep_info;
+
+static void d_add_reg(dep_info *d, uint8_t *arr, unsigned *n, unsigned r)
+{
+    if (r == RZ || *n >= 8u) {
+        return;
+    }
+    arr[(*n)++] = (uint8_t)r;
+}
+
+static void d_add_pair(dep_info *d, uint8_t *arr, unsigned *n, unsigned r)
+{
+    if (r == RZ) {
+        return;
+    }
+    d_add_reg(d, arr, n, r);
+    d_add_reg(d, arr, n, (r + 1u) & 0xffu);
+}
+
+static void d_add_pred(uint8_t *arr, unsigned *n, unsigned p)
+{
+    if (p == PT || *n >= 8u) {
+        return;
+    }
+    arr[(*n)++] = (uint8_t)p;
+}
+
+static void d_add_pred4(uint8_t *arr, unsigned *n, unsigned p)
+{
+    if (p == PT || *n >= 4u) {
+        return;
+    }
+    arr[(*n)++] = (uint8_t)p;
+}
+
+static void d_add_dst_reg(dep_info *d, unsigned r)
+{
+    if (r == RZ || d->n_dst_reg >= 4u) {
+        return;
+    }
+    d->dst_reg[d->n_dst_reg++] = (uint8_t)r;
+}
+
+static void d_add_dst_pair(dep_info *d, unsigned r)
+{
+    if (r == RZ) {
+        return;
+    }
+    d_add_dst_reg(d, r);
+    d_add_dst_reg(d, (r + 1u) & 0xffu);
+}
+
+static void d_add_dst_pred(dep_info *d, unsigned p)
+{
+    if (p == PT || d->n_dst_pred >= 4u) {
+        return;
+    }
+    d->dst_pred[d->n_dst_pred++] = (uint8_t)p;
+}
+
+static void decode_dep(uint64_t low, uint64_t high, dep_info *d)
+{
+    unsigned op;
+    unsigned guard;
+    int branch_guard = 0;
+
+    memset(d, 0, sizeof(*d));
+    d->reg_lat = LAT_ALU;
+    d->min_gap = 1u;
+
+    op = (unsigned)(low & 0xfffu);
+    guard = (unsigned)((low >> 12) & 0xfu);
+
+    switch (op) {
+    case 0x202u: /* MOV reg */
+        d_add_dst_reg(d, (unsigned)((low >> 16) & 0xffu));
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 32) & 0xffu));
+        d->known = 1u;
+        break;
+    case 0x802u: /* MOV imm */
+    case 0xa02u: /* MOV constant */
+        d_add_dst_reg(d, (unsigned)((low >> 16) & 0xffu));
+        d->known = 1u;
+        break;
+    case 0x224u: /* IMAD */
+    case 0xa24u: /* IMAD, constant-bank B */
+        d_add_dst_reg(d, (unsigned)((low >> 16) & 0xffu));
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 24) & 0xffu));
+        if (op == 0x224u) {
+            d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 32) & 0xffu));
+        }
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((high >> 0) & 0xffu));
+        d->known = 1u;
+        break;
+    case 0x225u: /* IMAD.WIDE, register C */
+    case 0x625u: /* IMAD.WIDE, constant-bank C */
+        d_add_dst_pair(d, (unsigned)((low >> 16) & 0xffu));
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 24) & 0xffu));
+        if (op == 0x225u) {
+            d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 32) & 0xffu));
+            d_add_pair(d, d->src_reg, &d->n_src_reg, (unsigned)((high >> 0) & 0xffu));
+        } else {
+            d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((high >> 0) & 0xffu));
+        }
+        d->reg_lat = LAT_WIDE;
+        d->known = 1u;
+        break;
+    case 0x210u: /* IADD3 / IADD3.X, register B */
+    case 0xa10u: /* IADD3 / IADD3.X, constant B */
+    case 0x810u: { /* IADD3 / IADD3.X, immediate B */
+        unsigned is_x = (unsigned)((high >> 10) & 1u);
+        unsigned cout;
+        d_add_dst_reg(d, (unsigned)((low >> 16) & 0xffu));
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 24) & 0xffu));
+        if (op == 0x210u) {
+            d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 32) & 0xffu));
+        }
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((high >> 0) & 0xffu));
+        if (is_x) {
+            unsigned cin = (unsigned)((high >> 23) & 7u);
+            cout = (unsigned)((high >> 13) & 7u);
+            d_add_pred(d->src_p_alu, &d->n_src_p_alu, cin);
+        } else {
+            cout = (unsigned)((high >> 17) & 7u);
+        }
+        d_add_dst_pred(d, cout);
+        d->known = 1u;
+        break;
+    }
+    case 0x212u: /* LOP3, register B */
+    case 0x812u: /* LOP3, immediate B */
+        d_add_dst_reg(d, (unsigned)((low >> 16) & 0xffu));
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 24) & 0xffu));
+        if (op == 0x212u) {
+            d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 32) & 0xffu));
+        }
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((high >> 0) & 0xffu));
+        d_add_dst_pred(d, (unsigned)((high >> 17) & 7u));
+        d->known = 1u;
+        break;
+    case 0x816u: /* PRMT */
+        d_add_dst_reg(d, (unsigned)((low >> 16) & 0xffu));
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 24) & 0xffu));
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((high >> 0) & 0xffu));
+        d->known = 1u;
+        break;
+    case 0x819u: /* SHF */
+        d_add_dst_reg(d, (unsigned)((low >> 16) & 0xffu));
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 24) & 0xffu));
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((high >> 0) & 0xffu));
+        d->known = 1u;
+        break;
+    case 0x20cu: /* ISETP, register B */
+    case 0xa0cu: { /* ISETP, constant-bank B */
+        unsigned pout = (unsigned)((high >> 17) & 7u);
+        unsigned pout2 = (unsigned)((high >> 20) & 7u);
+        unsigned pin = (unsigned)((high >> 23) & 7u);
+        d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 24) & 0xffu));
+        if (op == 0x20cu) {
+            d_add_reg(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 32) & 0xffu));
+        }
+        d_add_pred(d->src_p_alu, &d->n_src_p_alu, pin);
+        d_add_dst_pred(d, pout);
+        d_add_dst_pred(d, pout2);
+        d->known = 1u;
+        break;
+    }
+    case 0x919u: /* S2R */
+        /* The destination is variable-latency and is guarded by scoreboard 0
+         * plus the consumer's wait mask.  Do not publish a fixed ready cycle. */
+        d->known = 1u;
+        break;
+    case 0x386u: /* STG */
+        d_add_pair(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 24) & 0xffu));
+        d_add_pair(d, d->src_reg, &d->n_src_reg, (unsigned)((low >> 32) & 0xffu));
+        d->min_gap = 5u;
+        d->known = 1u;
+        break;
+    case 0x81cu: { /* PLOP3 */
+        unsigned pout = (unsigned)((high >> 17) & 7u);
+        unsigned pout2 = (unsigned)((high >> 20) & 7u);
+        unsigned a = (unsigned)((high >> 23) & 7u);
+        unsigned b = (unsigned)((high >> 13) & 7u);
+        unsigned c = (unsigned)((high >> 4) & 7u);
+        d_add_pred(d->src_p_alu, &d->n_src_p_alu, a);
+        d_add_pred(d->src_p_alu, &d->n_src_p_alu, b);
+        d_add_pred(d->src_p_alu, &d->n_src_p_alu, c);
+        d_add_dst_pred(d, pout);
+        d_add_dst_pred(d, pout2);
+        d->known = 1u;
+        break;
+    }
+    case 0x947u: /* BRA */
+        branch_guard = 1;
+        d->min_gap = 5u;
+        d->known = 1u;
+        break;
+    case 0x94du: /* EXIT */
+        branch_guard = 1;
+        d->min_gap = 5u;
+        d->known = 1u;
+        break;
+    case 0x945u: /* BSSY */
+        d->min_gap = 2u;
+        d->known = 1u;
+        break;
+    case 0x941u: /* BSYNC */
+        d->min_gap = 5u;
+        d->known = 1u;
+        break;
+    case 0x355u: /* BMOV */
+        d->min_gap = 2u;
+        d->known = 1u;
+        break;
+    case 0x918u: /* NOP */
+        d->min_gap = 1u;
+        d->known = 1u;
+        break;
+    default:
+        break;
+    }
+
+    if (guard != PT) {
+        if (branch_guard) {
+            d_add_pred4(d->src_p_br, &d->n_src_p_br, guard & 7u);
+        } else {
+            d_add_pred(d->src_p_alu, &d->n_src_p_alu, guard & 7u);
+        }
+    }
+}
+
+static void patch_stall_yield(uint64_t *high, unsigned gap)
+{
+    if (gap < 1u) {
+        gap = 1u;
+    }
+    if (gap > 15u) {
+        gap = 15u;
+    }
+    *high &= ~(0xfULL << 41);
+    *high |= (uint64_t)(gap & 0xfu) << 41;
+    *high &= ~(1ULL << 45);
+    if (gap <= 11u) {
+        *high |= 1ULL << 45;
+    }
+}
+
+static int schedule_code(sass_buf *s)
+{
+    dep_info *deps;
+    uint32_t ready_reg[256];
+    uint32_t ready_p_alu[8];
+    uint32_t ready_p_br[8];
+    uint32_t prev_issue = 0;
+    unsigned prev_gap = 1;
+    size_t i;
+
+    if (s->n == 0u) {
+        return 1;
+    }
+    deps = (dep_info *)calloc(s->n, sizeof(*deps));
+    if (deps == NULL) {
+        return 0;
+    }
+    for (i = 0; i < s->n; i++) {
+        decode_dep(s->code[2u * i], s->code[2u * i + 1u], &deps[i]);
+        if (!deps[i].known) {
+            free(deps);
+            return 0;
+        }
+    }
+
+    memset(ready_reg, 0, sizeof(ready_reg));
+    memset(ready_p_alu, 0, sizeof(ready_p_alu));
+    memset(ready_p_br, 0, sizeof(ready_p_br));
+
+    for (i = 0; i < s->n; i++) {
+        dep_info *d = &deps[i];
+        uint32_t need = 0;
+        uint32_t issue;
+        unsigned j;
+
+        for (j = 0; j < d->n_src_reg; j++) {
+            uint32_t r = ready_reg[d->src_reg[j]];
+            if (r > need) {
+                need = r;
+            }
+        }
+        for (j = 0; j < d->n_src_p_alu; j++) {
+            uint32_t r = ready_p_alu[d->src_p_alu[j]];
+            if (r > need) {
+                need = r;
+            }
+        }
+        for (j = 0; j < d->n_src_p_br; j++) {
+            uint32_t r = ready_p_br[d->src_p_br[j]];
+            if (r > need) {
+                need = r;
+            }
+        }
+
+        if (i == 0u) {
+            issue = need;
+        } else {
+            uint32_t earliest = prev_issue + prev_gap;
+            issue = (need > earliest) ? need : earliest;
+            patch_stall_yield(&s->code[2u * (i - 1u) + 1u],
+                              issue - prev_issue);
+        }
+
+        for (j = 0; j < d->n_dst_reg; j++) {
+            ready_reg[d->dst_reg[j]] = issue + d->reg_lat;
+        }
+        for (j = 0; j < d->n_dst_pred; j++) {
+            ready_p_alu[d->dst_pred[j]] = issue + LAT_PRED;
+            ready_p_br[d->dst_pred[j]] = issue + LAT_BRANCH;
+        }
+
+        prev_issue = issue;
+        prev_gap = d->min_gap;
+    }
+    patch_stall_yield(&s->code[2u * (s->n - 1u) + 1u], prev_gap);
+    free(deps);
+    return 1;
+}
+
+
+/* ------------------------------------------------------------------ */
 /* 64-bit helpers                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -380,6 +914,14 @@ static void add64(sass_buf *s, unsigned dl, unsigned dh,
 {
     iadd3(s, dl, al, bl, RZ, P_CARRY, PT);
     iadd3x(s, dh, ah, bh, RZ, P_CARRY, PT, PT);
+}
+
+static void add64_c(sass_buf *s, unsigned dl, unsigned dh,
+                    unsigned al, unsigned ah,
+                    uint32_t off_lo, uint32_t off_hi)
+{
+    iadd3_c(s, dl, al, off_lo, RZ, P_CARRY, PT);
+    iadd3x_c(s, dh, ah, off_hi, RZ, P_CARRY, PT, PT);
 }
 
 static void xor64(sass_buf *s, unsigned dl, unsigned dh,
@@ -399,26 +941,31 @@ static void not64(sass_buf *s, unsigned dl, unsigned dh,
 static void add64_const(sass_buf *s, unsigned dl, unsigned dh,
                         unsigned al, unsigned ah, uint32_t imm32)
 {
-    mov_i(s, TMP(0), imm32, PT);
-    mov_i(s, TMP(1), (imm32 & 0x80000000u) ? 0xffffffffu : 0u, PT);
-    add64(s, dl, dh, al, ah, TMP(0), TMP(1));
+    uint32_t hi = (imm32 & 0x80000000u) ? 0xffffffffu : 0u;
+    iadd3_imm(s, dl, al, imm32, RZ, P_CARRY, PT);
+    iadd3x_imm(s, dh, ah, hi, RZ, P_CARRY, PT, PT);
 }
 
 static void xor64_const(sass_buf *s, unsigned dl, unsigned dh,
                         unsigned al, unsigned ah, uint32_t imm32)
 {
-    mov_i(s, TMP(0), imm32, PT);
-    mov_i(s, TMP(1), (imm32 & 0x80000000u) ? 0xffffffffu : 0u, PT);
-    xor64(s, dl, dh, al, ah, TMP(0), TMP(1));
+    uint32_t hi = (imm32 & 0x80000000u) ? 0xffffffffu : 0u;
+    lop3_imm(s, dl, al, imm32, RZ, 0x3c, PT);
+    if (hi != 0u) {
+        lop3_imm(s, dh, ah, hi, RZ, 0x3c, PT);
+    } else if (dh != ah) {
+        mov_r(s, dh, ah, PT);
+    }
 }
 
 /* dst = dst - src, using two's-complement inversion. */
 static void sub64(sass_buf *s, unsigned dl, unsigned dh,
                   unsigned al, unsigned ah, unsigned bl, unsigned bh)
 {
-    not64(s, TMP(0), TMP(1), bl, bh);
-    iadd3(s, dl, al, TMP(0), R_ONE, P_CARRY, PT);
-    iadd3x(s, dh, ah, TMP(1), RZ, P_CARRY, PT, PT);
+    /* dst - src = dst + ~src + 1.  The low half uses -Rb (which supplies
+     * the +1) and the high half uses ~Rb with the low carry. */
+    iadd3_neg_b(s, dl, al, bl, RZ, P_CARRY, PT);
+    iadd3x_inv_b(s, dh, ah, bh, RZ, P_CARRY, PT, PT);
 }
 
 static void shift_left64(sass_buf *s, unsigned dl, unsigned dh,
@@ -471,6 +1018,37 @@ static void rotl64(sass_buf *s, unsigned dl, unsigned dh,
         copy64(s, dl, dh, al, ah);
         return;
     }
+    if (dl == al && dh == ah) {
+        /* In-place rotate: write one result half directly into its
+         * destination after both halves have consumed the old values. */
+        if (n == 32u) {
+            mov_r(s, TMP(0), al, PT);
+            mov_r(s, dl, ah, PT);
+            mov_r(s, dh, TMP(0), PT);
+            return;
+        }
+        if (n == 16u) {
+            prmt(s, TMP(0), al, 0x1076u, ah, PT);
+            prmt(s, dh, al, 0x5432u, ah, PT);
+            mov_r(s, dl, TMP(0), PT);
+            return;
+        }
+        if (n > 32u) {
+            unsigned m = 64u - n;
+            shf(s, TMP(0), al, m, ah, SHF_R_U64, PT);
+            shf(s, TMP(2), RZ, m, ah, SHF_R_U32_HI, PT);
+            shf(s, TMP(1), al, 32u - m, RZ, SHF_L_U32, PT);
+            lop3(s, dh, TMP(2), TMP(1), RZ, 0xfc, PT);
+            mov_r(s, dl, TMP(0), PT);
+            return;
+        }
+        shf(s, TMP(0), al, n, RZ, SHF_L_U32, PT);
+        shf(s, TMP(2), RZ, 32u - n, ah, SHF_R_U32_HI, PT);
+        lop3(s, TMP(0), TMP(0), TMP(2), RZ, 0xfc, PT);
+        shf(s, dh, al, n, ah, SHF_L_U64_HI, PT);
+        mov_r(s, dl, TMP(0), PT);
+        return;
+    }
     if (n == 32u) {
         mov_r(s, TMP(0), ah, PT);
         mov_r(s, TMP(1), al, PT);
@@ -503,6 +1081,35 @@ static void rotr64(sass_buf *s, unsigned dl, unsigned dh,
         copy64(s, dl, dh, al, ah);
         return;
     }
+    if (dl == al && dh == ah) {
+        if (n == 32u) {
+            mov_r(s, TMP(0), al, PT);
+            mov_r(s, dl, ah, PT);
+            mov_r(s, dh, TMP(0), PT);
+            return;
+        }
+        if (n == 16u) {
+            prmt(s, TMP(0), al, 0x5432u, ah, PT);
+            prmt(s, dh, al, 0x1076u, ah, PT);
+            mov_r(s, dl, TMP(0), PT);
+            return;
+        }
+        if (n > 32u) {
+            unsigned m = 64u - n;
+            shf(s, TMP(0), al, m, RZ, SHF_L_U32, PT);
+            shf(s, TMP(2), RZ, 32u - m, ah, SHF_R_U32_HI, PT);
+            lop3(s, TMP(0), TMP(0), TMP(2), RZ, 0xfc, PT);
+            shf(s, dh, al, m, ah, SHF_L_U64_HI, PT);
+            mov_r(s, dl, TMP(0), PT);
+            return;
+        }
+        shf(s, TMP(0), al, n, ah, SHF_R_U64, PT);
+        shf(s, TMP(2), RZ, n, ah, SHF_R_U32_HI, PT);
+        shf(s, TMP(1), al, 32u - n, RZ, SHF_L_U32, PT);
+        lop3(s, dh, TMP(2), TMP(1), RZ, 0xfc, PT);
+        mov_r(s, dl, TMP(0), PT);
+        return;
+    }
     if (n == 32u) {
         mov_r(s, TMP(0), ah, PT);
         mov_r(s, TMP(1), al, PT);
@@ -528,9 +1135,26 @@ static void rotr64(sass_buf *s, unsigned dl, unsigned dh,
 }
 
 /* dst = low 64 bits of a*b.  Safe when dst aliases a or b. */
+static int pair_overlaps(unsigned dl, unsigned dh, unsigned al, unsigned ah,
+                         unsigned bl, unsigned bh)
+{
+    return dl == al || dl == ah || dl == bl || dl == bh ||
+           dh == al || dh == ah || dh == bl || dh == bh;
+}
+
 static void mul64_lo(sass_buf *s, unsigned dl, unsigned dh,
                      unsigned al, unsigned ah, unsigned bl, unsigned bh)
 {
+    if (dh == dl + 1u && !pair_overlaps(dl, dh, al, ah, bl, bh)) {
+        /* Write p00 straight into the destination pair and add the cross
+         * terms to its high word. */
+        imad_wide(s, dl, al, bl, RZ, PT);
+        imad(s, TMP(0), al, bh, RZ, PT, 0);
+        imad(s, TMP(1), ah, bl, RZ, PT, 0);
+        iadd3(s, TMP(2), TMP(0), TMP(1), RZ, P_CARRY, PT);
+        iadd3(s, dh, dh, TMP(2), RZ, PT, PT);
+        return;
+    }
     imad_wide(s, TMP(0), al, bl, RZ, PT); /* p00 = TMP0:TMP1 */
     imad(s, TMP(2), al, bh, RZ, PT, 0);
     imad(s, TMP(3), ah, bl, RZ, PT, 0);
@@ -548,52 +1172,54 @@ static void mul64_lo(sass_buf *s, unsigned dl, unsigned dh,
 static void mul64_hi_u(sass_buf *s, unsigned dl, unsigned dh,
                        unsigned al, unsigned ah, unsigned bl, unsigned bh)
 {
-    imad_wide(s, TMP(0), al, bl, RZ, PT); /* p00 */
+    imad_wide(s, TMP(0), al, bl, RZ, PT); /* p00 = TMP0:TMP1 */
     imad_wide(s, TMP(2), al, bh, RZ, PT); /* p01 = TMP2:TMP3 */
     imad_wide(s, TMP(4), ah, bl, RZ, PT); /* p10 = TMP4:TMP5 */
     imad_wide(s, TMP(6), ah, bh, RZ, PT); /* p11 = TMP6:TMP7 */
 
-    iadd3(s, TMP(8), TMP(2), TMP(4), RZ, P_CARRY, PT); /* s_lo */
-    mov_r(s, TMP(10), RZ, PT);
-    mov_r(s, TMP(10), R_ONE, P_CARRY);
-    iadd3(s, TMP(9), TMP(3), TMP(5), TMP(10), P_CARRY2, PT); /* s_hi */
-
-    /* carry out of p00_hi + s_lo */
-    iadd3(s, TMP(12), TMP(1), TMP(8), RZ, P_CARRY3, PT);
-    mov_r(s, TMP(11), RZ, PT);
-    mov_r(s, TMP(11), R_ONE, P_CARRY3);
-
-    iadd3(s, TMP(13), TMP(6), TMP(9), TMP(11), P_CARRY4, PT);
-    mov_r(s, TMP(14), RZ, PT);
-    mov_r(s, TMP(14), R_ONE, P_CARRY2);
-    mov_r(s, TMP(15), RZ, PT);
-    mov_r(s, TMP(15), R_ONE, P_CARRY4);
-    iadd3(s, TMP(16), TMP(7), TMP(14), TMP(15), P_CARRY, PT);
-
-    mov_r(s, dl, TMP(13), PT);
-    mov_r(s, dh, TMP(16), PT);
+    /*
+     * high64 = p00_hi + p01_lo + p10_lo
+     *        + (p01_hi + p10_hi + p11_lo + carry)<<32
+     *        + (p11_hi + carry)<<64
+     *
+     * A three-input sum can carry by 2, but IADD3's predicate only holds
+     * one carry bit.  Split the sums so each carry step is binary, then
+     * fold the two carry predicates into the high word with IADD3.X.
+     */
+    iadd3(s, TMP(8), TMP(2), TMP(4), RZ, P_CARRY, PT);
+    iadd3x(s, TMP(9), TMP(3), TMP(5), RZ, P_CARRY, P_CARRY2, PT);
+    iadd3(s, TMP(10), TMP(1), TMP(8), RZ, P_CARRY3, PT);
+    iadd3x(s, dl, TMP(6), TMP(9), RZ, P_CARRY3, P_CARRY4, PT);
+    iadd3x(s, dh, TMP(7), RZ, RZ, P_CARRY2, PT, PT);
+    iadd3x(s, dh, dh, RZ, RZ, P_CARRY4, PT, PT);
 }
 
 /* dst = high 64 bits of the signed product a*b. */
 static void mul64_hi_s(sass_buf *s, unsigned dl, unsigned dh,
                        unsigned al, unsigned ah, unsigned bl, unsigned bh)
 {
-    /* Compute unsigned high into TMP17:TMP18 so original a/b stay live. */
-    mul64_hi_u(s, TMP(17), TMP(18), al, ah, bl, bh);
+    int overlap = pair_overlaps(dl, dh, al, ah, bl, bh) || dh != dl + 1u;
+    unsigned rl = overlap ? TMP(17) : dl;
+    unsigned rh = overlap ? TMP(18) : dh;
+
+    /* Compute the unsigned high product, then correct it:
+     *   if (a < 0) high -= b;
+     *   if (b < 0) high -= a;
+     * The subtraction uses IADD3's -Rb and ~Rb modifiers so no separate
+     * NOT instructions are needed. */
+    mul64_hi_u(s, rl, rh, al, ah, bl, bh);
 
     isetp(s, ISETP_LT_S32, ah, RZ, P_SIGNA, PT, PT, PT);
     isetp(s, ISETP_LT_S32, bh, RZ, P_SIGNB, PT, PT, PT);
-    not64(s, TMP(0), TMP(1), bl, bh);
-    not64(s, TMP(2), TMP(3), al, ah);
 
-    /* if (a < 0) high -= b */
-    iadd3(s, TMP(17), TMP(17), TMP(0), R_ONE, P_CARRY, P_SIGNA);
-    iadd3x(s, TMP(18), TMP(18), TMP(1), RZ, P_CARRY, PT, P_SIGNA);
-    /* if (b < 0) high -= a */
-    iadd3(s, TMP(17), TMP(17), TMP(2), R_ONE, P_CARRY2, P_SIGNB);
-    iadd3x(s, TMP(18), TMP(18), TMP(3), RZ, P_CARRY2, PT, P_SIGNB);
+    iadd3_neg_b(s, rl, rl, bl, RZ, P_CARRY, P_SIGNA);
+    iadd3x_inv_b(s, rh, rh, bh, RZ, P_CARRY, PT, P_SIGNA);
+    iadd3_neg_b(s, rl, rl, al, RZ, P_CARRY2, P_SIGNB);
+    iadd3x_inv_b(s, rh, rh, ah, RZ, P_CARRY2, PT, P_SIGNB);
 
-    copy64(s, dl, dh, TMP(17), TMP(18));
+    if (overlap) {
+        copy64(s, dl, dh, rl, rh);
+    }
 }
 
 static void sipround(sass_buf *s)
@@ -916,7 +1542,7 @@ static uint8_t *build_cubin(const sass_buf *code, uint32_t early_exit,
         memset(p, 0, sizeof(p));
         v = (uint32_t)SYM_KERNEL;
         memcpy(p, &v, 4);
-        v = 64u;
+        v = NUM_REGS;
         memcpy(p + 4, &v, 4);
         put_attr_sval(&nvinfo, 0x2f, p, sizeof(p)); /* EIATTR_REGCOUNT */
         memset(p, 0, sizeof(p));
@@ -1037,7 +1663,7 @@ static uint8_t *build_cubin(const sass_buf *code, uint32_t early_exit,
              off_const0, const0_bytes, 0, SH_TEXT, 4, 0);
     put_shdr(&b, (uint32_t)shstr_name_off[SH_TEXT], 1, 6,
              off_text, code_bytes, SH_SYM,
-             (64u << 24) | (uint32_t)SYM_KERNEL, 128, 0);
+             (NUM_REGS << 24) | (uint32_t)SYM_KERNEL, 128, 0);
 
     bb_align(&b, 8);
     off_phoff = b.len;
@@ -1103,25 +1729,25 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     /* --- prologue: thread/block index and kernel parameters --- */
     s2r(&s, 0, 0x21); /* SR_TID.X */
     s2r(&s, 1, 0x25); /* SR_CTAID.X */
-    mov_c(&s, R_K0_LO, 0x160, PT);
-    mov_c(&s, R_K0_HI, 0x164, PT);
-    mov_c(&s, R_K1_LO, 0x168, PT);
-    mov_c(&s, R_K1_HI, 0x16c, PT);
-    mov_c(&s, R_K2_LO, 0x170, PT);
-    mov_c(&s, R_K2_HI, 0x174, PT);
-    mov_c(&s, R_K3_LO, 0x178, PT);
-    mov_c(&s, R_K3_HI, 0x17c, PT);
-    mov_c(&s, R_OUT_LO, 0x180, PT);
-    mov_c(&s, R_OUT_HI, 0x184, PT);
-    mov_c(&s, R_NONCE, 0x188, PT); /* start */
-    mov_c(&s, R_RES, 0x18c, PT);   /* count (temporarily) */
-    mov_c(&s, R_SCRATCH, 0x0, PT); /* blockDim.x */
-    /* Wait on S2R scoreboard 0 at the first consumer of TID/CTAID. */
-    imad(&s, 0, 1, R_SCRATCH, 0, PT, 1);
-    isetp(&s, ISETP_GE_U32, 0, R_RES, P_CARRY, PT, PT, PT);
+
+    /* Load the four SipHash keys directly into the v registers.  This avoids
+     * keeping eight key GPRs live across the 512 HashX instructions. */
+    mov_c(&s, R_V0_LO, 0x160, PT);
+    mov_c(&s, R_V0_HI, 0x164, PT);
+    mov_c(&s, R_V1_LO, 0x168, PT);
+    mov_c(&s, R_V1_HI, 0x16c, PT);
+    mov_c(&s, R_V2_LO, 0x170, PT);
+    mov_c(&s, R_V2_HI, 0x174, PT);
+    mov_c(&s, R_V3_LO, 0x178, PT);
+    mov_c(&s, R_V3_HI, 0x17c, PT);
+
+    /* idx = ctaid * blockDim.x + tid.  Wait on S2R scoreboard 0 at the
+     * first consumer of TID/CTAID. */
+    imad_c(&s, 0, 1, 0x0, 0, PT, 1);
+    isetp_c(&s, ISETP_GE_U32, 0, 0x18c, P_CARRY, PT, PT, PT);
     early_exit_index = s.n;
     exit_(&s, P_CARRY);
-    iadd3(&s, R_NONCE, 0, R_NONCE, RZ, P_CARRY, PT);
+    iadd3_c(&s, R_NONCE, 0, 0x188, RZ, P_CARRY, PT);
     mov_r(&s, R_POS, 0, PT);
 
     mov_i(&s, R_ONE, 1, PT);
@@ -1129,23 +1755,14 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     mov_i(&s, R_RES, 0, PT);
 
     /* --- HashX register expansion: SipHash-2-4 --- */
-    copy64(&s, R_V0_LO, R_V0_HI, R_K0_LO, R_K0_HI);
-    copy64(&s, R_V1_LO, R_V1_HI, R_K1_LO, R_K1_HI);
-    copy64(&s, R_V2_LO, R_V2_HI, R_K2_LO, R_K2_HI);
-    copy64(&s, R_V3_LO, R_V3_HI, R_K3_LO, R_K3_HI);
-
-    mov_i(&s, TMP(0), 0xee, PT);
-    mov_i(&s, TMP(1), 0, PT);
-    xor64(&s, R_V1_LO, R_V1_HI, R_V1_LO, R_V1_HI, TMP(0), TMP(1));
+    lop3_imm(&s, R_V1_LO, R_V1_LO, 0xee, RZ, 0x3c, PT);
     lop3(&s, R_V3_LO, R_V3_LO, R_NONCE, RZ, 0x3c, PT);
 
     for (j = 0; j < 2; j++) {
         sipround(&s);
     }
     lop3(&s, R_V0_LO, R_V0_LO, R_NONCE, RZ, 0x3c, PT);
-    mov_i(&s, TMP(0), 0xee, PT);
-    mov_i(&s, TMP(1), 0, PT);
-    xor64(&s, R_V2_LO, R_V2_HI, R_V2_LO, R_V2_HI, TMP(0), TMP(1));
+    lop3_imm(&s, R_V2_LO, R_V2_LO, 0xee, RZ, 0x3c, PT);
     for (j = 0; j < 4; j++) {
         sipround(&s);
     }
@@ -1154,9 +1771,7 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     copy64(&s, R_R2_LO, R_R2_HI, R_V2_LO, R_V2_HI);
     copy64(&s, R_R3_LO, R_R3_HI, R_V3_LO, R_V3_HI);
 
-    mov_i(&s, TMP(0), 0xdd, PT);
-    mov_i(&s, TMP(1), 0, PT);
-    xor64(&s, R_V1_LO, R_V1_HI, R_V1_LO, R_V1_HI, TMP(0), TMP(1));
+    lop3_imm(&s, R_V1_LO, R_V1_LO, 0xdd, RZ, 0x3c, PT);
     for (j = 0; j < 4; j++) {
         sipround(&s);
     }
@@ -1202,9 +1817,7 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
             if (!have_target || !have_bssy) {
                 goto fail;
             }
-            mov_i(&s, TMP(1), imm, PT);
-            lop3(&s, TMP(0), R_RES, TMP(1), RZ, 0xc0, PT);
-            isetp(&s, ISETP_NE_U32, TMP(0), RZ, P_SIGNA, PT, PT, PT);
+            lop3_imm_pred(&s, P_SIGNA, RZ, R_RES, imm, RZ, 0xc0, PT);
             plop3_not_and(&s, P_SIGNB, P_SIGNA, P_PBE);
             plop3_not_and(&s, P_PBE, P_SIGNB, P_PBE);
             bra_index = s.n;
@@ -1240,10 +1853,10 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     }
 
     /* --- finalisation: feed-forward, two SipRounds, xor halves --- */
-    add64(&s, R_R0_LO, R_R0_HI, R_R0_LO, R_R0_HI, R_K0_LO, R_K0_HI);
-    add64(&s, R_R1_LO, R_R1_HI, R_R1_LO, R_R1_HI, R_K1_LO, R_K1_HI);
-    add64(&s, R_R6_LO, R_R6_HI, R_R6_LO, R_R6_HI, R_K2_LO, R_K2_HI);
-    add64(&s, R_R7_LO, R_R7_HI, R_R7_LO, R_R7_HI, R_K3_LO, R_K3_HI);
+    add64_c(&s, R_R0_LO, R_R0_HI, R_R0_LO, R_R0_HI, 0x160, 0x164);
+    add64_c(&s, R_R1_LO, R_R1_HI, R_R1_LO, R_R1_HI, 0x168, 0x16c);
+    add64_c(&s, R_R6_LO, R_R6_HI, R_R6_LO, R_R6_HI, 0x170, 0x174);
+    add64_c(&s, R_R7_LO, R_R7_HI, R_R7_LO, R_R7_HI, 0x178, 0x17c);
 
     /* Tor finalization: one SipRound on each half of the state. */
     copy64(&s, R_V0_LO, R_V0_HI, R_R0_LO, R_R0_HI);
@@ -1267,7 +1880,7 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     copy64(&s, R_R7_LO, R_R7_HI, R_V3_LO, R_V3_HI);
 
     xor64(&s, TMP(0), TMP(1), R_R0_LO, R_R0_HI, R_R4_LO, R_R4_HI);
-    imad_wide(&s, TMP(2), R_POS, R_EIGHT, R_OUT_LO, PT);
+    imad_wide_c(&s, TMP(2), R_POS, R_EIGHT, 0x180, PT);
     stg64(&s, TMP(2), TMP(0), PT);
 
     final_exit_index = s.n;
@@ -1276,6 +1889,13 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     /* Pad the text section to a 128-byte boundary. */
     while ((s.n & 7u) != 0u) {
         nop(&s);
+    }
+
+    /* Rewrite stalls/yield from the conservative default into a
+     * dependency-aware schedule.  If an unknown form is encountered, keep
+     * the conservative control words instead of risking a miscompile. */
+    if (!s.oom) {
+        (void)schedule_code(&s);
     }
 
     if (s.oom) {
