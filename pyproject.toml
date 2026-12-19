@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "equix-solver"
+version = "0.1.0"
+description = "GPU Equi-X solver compatible with Tor's hidden-service proof of work"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "LGPL-3.0-or-later" }
+authors = [{ name = "celikfana" }]
+keywords = ["equix", "hashx", "tor", "cuda", "proof-of-work"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Security :: Cryptography",
+]
+
+[project.scripts]
+equix-solver = "equix_solver.__main__:main"
+
+[tool.setuptools]
+packages = ["equix_solver"]
+
+[tool.setuptools.package-data]
+equix_solver = ["*.ptx", "*.cubin"]
