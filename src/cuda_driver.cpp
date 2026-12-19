@@ -251,6 +251,21 @@ void Cuda::shutdown()
     ctx_ = nullptr;
 }
 
+bool Cuda::set_thread_context(std::string &err)
+{
+    if (!ready_) {
+        err = "CUDA is not initialized";
+        return false;
+    }
+    DriverApi *a = static_cast<DriverApi *>(api_);
+    int rc = a->cuCtxSetCurrent(ctx_);
+    if (rc != 0) {
+        err = cuda_error("cuCtxSetCurrent(worker)", rc);
+        return false;
+    }
+    return true;
+}
+
 std::string Cuda::info() const
 {
     std::ostringstream s;

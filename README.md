@@ -74,6 +74,7 @@ bench sequence.
 equix-solver solve --text STRING | --challenge HEX [--cpu|--interpret] [--device N]
 equix-solver verify --challenge HEX --solution HEX
 equix-solver tor --blinded-id HEX --seed HEX --effort N [--nonce HEX] [--json]
+equix-solver stream [--count N] [--prefetch N]
 equix-solver bench [--challenge HEX] [--jobs N] [--repeats N]
 ```
 
@@ -91,6 +92,11 @@ equix-solver bench [--challenge HEX] [--jobs N] [--repeats N]
   hash-equivalent rate. The hash kernel is run once for the fixed challenge,
   then the reducer reuses that hash table for all jobs, so the two rates
   measure different stages.
+* `stream --count 200` solves 200 distinct consecutive nonces with a live
+  producer/consumer pipeline. The producer thread builds the next challenge's
+  HashX program, emits its PTX and asks the driver to JIT/load it while the
+  consumer thread runs the previous challenge on the GPU. A bounded
+  `--prefetch` queue means nothing is pre-generated as a batch.
 
 ## How the kernels work
 

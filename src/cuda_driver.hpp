@@ -26,6 +26,9 @@ public:
     bool init(int device, std::string &err);
     void shutdown();
     bool ready() const { return ready_; }
+    /* Make this thread's current context the one init() retained.  Worker
+     * threads use this before cuModuleLoadData(). */
+    bool set_thread_context(std::string &err);
 
     bool load_module_data(const void *data, size_t len, CudaModule &mod,
                           std::string &err);

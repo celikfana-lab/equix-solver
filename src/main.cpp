@@ -18,15 +18,20 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -238,6 +243,22 @@ struct Ref {
 };
 
 /*
+ * Launch the C-emitted PTX hash kernel for one fixed challenge.  The module
+ * and function have already been created (possibly by a producer thread).
+ */
+bool launch_hash_kernel(equix::Cuda &cuda, void *fn, const uint64_t keys[4],
+                        uint64_t d_hashes, double *hash_ms, std::string &err)
+{
+    uint64_t k0 = keys[0], k1 = keys[1], k2 = keys[2], k3 = keys[3];
+    uint64_t out = d_hashes;
+    uint32_t start = 0, count = (uint32_t)INDEX_SPACE;
+    void *params[] = {&k0, &k1, &k2, &k3, &out, &start, &count};
+    return cuda.launch(fn,
+                       (unsigned)((INDEX_SPACE + BLOCK_SIZE - 1) / BLOCK_SIZE),
+                       BLOCK_SIZE, 0, params, hash_ms, err);
+}
+
+/*
  * JIT-load one challenge and fill a 65536-entry device hash table.
  * Returns the module and function through caller-owned handles.
  */
@@ -268,16 +289,10 @@ bool jit_hashes(equix::Cuda &cuda, Ref &ref, const std::vector<uint8_t> &challen
     if (!cuda.get_function(jit_mod, "equix_hashx_jit", fn, err)) {
         return false;
     }
-    uint64_t k0 = keys[0], k1 = keys[1], k2 = keys[2], k3 = keys[3];
-    uint64_t out = d_hashes;
-    uint32_t start = 0, count = (uint32_t)INDEX_SPACE;
-    void *params[] = {&k0, &k1, &k2, &k3, &out, &start, &count};
     double best = 1.0e300;
     for (int r = 0; r < hash_repeats; r++) {
         double ms = 0.0;
-        if (!cuda.launch(fn,
-                         (unsigned)((INDEX_SPACE + BLOCK_SIZE - 1) / BLOCK_SIZE),
-                         BLOCK_SIZE, 0, params, &ms, err)) {
+        if (!launch_hash_kernel(cuda, fn, keys, d_hashes, &ms, err)) {
             return false;
         }
         if (hash_times != nullptr) {
@@ -653,6 +668,259 @@ int cmd_tor(int argc, char **argv)
     }
 }
 
+/*
+ * Live pipeline for many distinct challenges.
+ *
+ * Producer thread: build the next Tor challenge, export its HashX program,
+ * C-emit the program-specialized PTX, and ask the CUDA driver to JIT/load the
+ * module -- all while the GPU is busy with earlier challenges.  Consumer
+ * thread: launch the hash kernel and reducer as soon as a prepared challenge
+ * is ready.  Nothing is batched up front; a small bounded queue supplies the
+ * GPU continuously.
+ */
+int cmd_stream(int argc, char **argv)
+{
+    int count = std::max(1, std::atoi(
+        arg_value(argc, argv, "--count", "200").c_str()));
+    int prefetch = std::max(1, std::atoi(
+        arg_value(argc, argv, "--prefetch", "2").c_str()));
+    int device = std::atoi(arg_value(argc, argv, "--device", "0").c_str());
+    bool verbose = has_flag(argc, argv, "--verbose");
+
+    std::vector<uint8_t> id(32), seed(32), prefix;
+    for (int i = 0; i < 32; i++) {
+        id[i] = (uint8_t)(1 + i);
+        seed[i] = (uint8_t)(32 + i);
+    }
+    prefix = build_prefix(id, seed);
+
+    equix::Cuda cuda;
+    std::string err;
+    if (!cuda.init(device, err)) {
+        return fail(err);
+    }
+    equix::CudaModule base;
+    if (!cuda.load_equix_kernels(base, err)) {
+        return fail(err);
+    }
+    void *fn_reduce = nullptr;
+    if (!cuda.get_function(base, "equix_from_hashes_kernel", fn_reduce, err)) {
+        return fail(err);
+    }
+    if (verbose) {
+        std::cerr << "device: " << cuda.info() << "\n";
+    }
+
+    size_t blocks = (size_t)cuda.blocks();
+    uint64_t d_hashes = 0, d_work = 0, d_results = 0;
+    if (!cuda.alloc(d_hashes, INDEX_SPACE * 8, err) ||
+        !cuda.alloc(d_work, blocks * HEAP_SIZE, err) ||
+        !cuda.alloc(d_results, RESULT_SIZE, err)) {
+        return fail(err);
+    }
+
+    struct Prepared {
+        uint64_t index = 0;
+        std::vector<uint8_t> challenge;
+        uint64_t keys[4] = {0, 0, 0, 0};
+        equix::CudaModule mod;
+        void *fn = nullptr;
+        bool error = false;
+        std::string err;
+    };
+    std::mutex mu;
+    std::condition_variable cv_prod, cv_cons;
+    std::deque<Prepared> queue;
+    bool producer_done = false;
+    std::atomic<bool> abort{false};
+
+    auto producer = [&]() {
+        Ref pref;
+        std::string perr;
+        if (pref.ctx == nullptr) {
+            std::lock_guard<std::mutex> lk(mu);
+            Prepared p;
+            p.error = true;
+            p.err = "producer cannot allocate the CPU reference";
+            queue.push_back(std::move(p));
+            producer_done = true;
+            cv_cons.notify_one();
+            return;
+        }
+        if (!cuda.set_thread_context(perr)) {
+            std::lock_guard<std::mutex> lk(mu);
+            Prepared p;
+            p.error = true;
+            p.err = perr;
+            queue.push_back(std::move(p));
+            producer_done = true;
+            cv_cons.notify_one();
+            return;
+        }
+        for (int i = 0; i < count && !abort.load(); i++) {
+            Prepared item;
+            item.index = (uint64_t)i;
+            uint8_t nonce[16] = {0};
+            for (int b = 0; b < 8; b++) {
+                nonce[b] = (uint8_t)((uint64_t)i >> (8 * b));
+            }
+            item.challenge = build_challenge(prefix, nonce, 1);
+            uint64_t prog[512];
+            uint32_t pn = 0;
+            int erc = pref.export_prog(item.challenge, item.keys, prog, &pn);
+            if (erc != 0) {
+                item.error = true;
+                item.err = "HashX rejected a stream challenge seed";
+            } else {
+                size_t ptx_len = 0;
+                char *ptx = equix_hashx_ptx_generate(item.keys, prog, &ptx_len);
+                if (ptx == nullptr) {
+                    item.error = true;
+                    item.err = "C PTX emitter failed in stream producer";
+                } else {
+                    if (!cuda.load_module_text(std::string(ptx, ptx_len),
+                                               item.mod, perr)) {
+                        item.error = true;
+                        item.err = perr;
+                    } else if (!cuda.get_function(item.mod, "equix_hashx_jit",
+                                                  item.fn, perr)) {
+                        item.error = true;
+                        item.err = perr;
+                    }
+                    equix_hashx_ptx_free(ptx);
+                }
+            }
+            {
+                std::unique_lock<std::mutex> lk(mu);
+                cv_prod.wait(lk, [&]() {
+                    return abort.load() || queue.size() < (size_t)prefetch;
+                });
+                if (abort.load()) {
+                    if (item.mod.handle != nullptr) {
+                        cuda.unload_module(item.mod);
+                    }
+                    break;
+                }
+                queue.push_back(std::move(item));
+            }
+            cv_cons.notify_one();
+        }
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            producer_done = true;
+        }
+        cv_cons.notify_one();
+    };
+
+    Ref ref;
+    if (ref.ctx == nullptr) {
+        return fail("cannot allocate the CPU reference");
+    }
+    auto started = std::chrono::steady_clock::now();
+    std::thread prod(producer);
+    uint64_t completed = 0, total_solutions = 0;
+    double hash_total_ms = 0.0, reducer_total_ms = 0.0;
+    bool consumer_error = false;
+    std::string consumer_err;
+    while (true) {
+        Prepared item;
+        {
+            std::unique_lock<std::mutex> lk(mu);
+            cv_cons.wait(lk, [&]() {
+                return !queue.empty() || producer_done;
+            });
+            if (queue.empty() && producer_done) {
+                break;
+            }
+            item = std::move(queue.front());
+            queue.pop_front();
+        }
+        cv_prod.notify_one();
+        if (item.error) {
+            consumer_error = true;
+            consumer_err = item.err;
+            abort.store(true);
+            cv_prod.notify_all();
+            break;
+        }
+        double hms = 0.0, rms = 0.0;
+        if (!launch_hash_kernel(cuda, item.fn, item.keys, d_hashes, &hms, err) ||
+            !cuda.zero(d_results, RESULT_SIZE, err)) {
+            consumer_error = true;
+            consumer_err = err;
+            abort.store(true);
+            cv_prod.notify_all();
+            cuda.unload_module(item.mod);
+            break;
+        }
+        uint64_t hp = d_hashes, wp = d_work, rp = d_results;
+        uint32_t jobs = 1, hash_jobs = 1;
+        void *params[] = {&hp, &wp, &rp, &jobs, &hash_jobs};
+        if (!cuda.launch(fn_reduce, 1, BLOCK_SIZE, SMEM_TOTAL, params, &rms,
+                         err)) {
+            consumer_error = true;
+            consumer_err = err;
+            abort.store(true);
+            cv_prod.notify_all();
+            cuda.unload_module(item.mod);
+            break;
+        }
+        EquixResult result;
+        if (!cuda.dtoh(&result, d_results, RESULT_SIZE, err)) {
+            consumer_error = true;
+            consumer_err = err;
+            abort.store(true);
+            cv_prod.notify_all();
+            cuda.unload_module(item.mod);
+            break;
+        }
+        uint32_t sc = std::min<uint32_t>(result.count, 8);
+        for (uint32_t s = 0; s < sc; s++) {
+            if (ex_ref_verify(ref.ctx, item.challenge.data(),
+                              item.challenge.size(), result.idx[s]) != 0) {
+                consumer_error = true;
+                consumer_err = "stream produced an invalid Equi-X solution";
+                abort.store(true);
+                cv_prod.notify_all();
+                break;
+            }
+        }
+        cuda.unload_module(item.mod);
+        if (consumer_error) {
+            break;
+        }
+        completed++;
+        total_solutions += sc;
+        hash_total_ms += hms;
+        reducer_total_ms += rms;
+    }
+    prod.join();
+    double elapsed = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - started).count();
+    cuda.free_mem(d_results, err);
+    cuda.free_mem(d_work, err);
+    cuda.free_mem(d_hashes, err);
+    cuda.unload_module(base);
+    if (consumer_error) {
+        return fail(consumer_err);
+    }
+    std::cout << "{\n"
+              << "  \"challenges\": " << completed << ",\n"
+              << "  \"solutions\": " << total_solutions << ",\n"
+              << "  \"total_s\": " << elapsed << ",\n"
+              << "  \"challenges_per_s\": "
+              << (completed ? (double)completed / elapsed : 0.0) << ",\n"
+              << "  \"avg_ms_per_challenge\": "
+              << (completed ? elapsed * 1000.0 / (double)completed : 0.0)
+              << ",\n"
+              << "  \"hash_kernel_ms_total\": " << hash_total_ms << ",\n"
+              << "  \"reducer_ms_total\": " << reducer_total_ms << ",\n"
+              << "  \"prefetch\": " << prefetch << ",\n"
+              << "  \"mode\": \"live producer: HashX + C PTX + driver JIT overlaps GPU solve\"\n"
+              << "}\n";
+    return 0;
+}
+
 int cmd_bench(int argc, char **argv)
 {
     std::vector<uint8_t> challenge;
@@ -777,6 +1045,7 @@ void usage(const char *argv0)
         << "  " << argv0 << " solve --text STRING | --challenge HEX [--cpu|--interpret]\n"
         << "  " << argv0 << " verify --challenge HEX --solution HEX\n"
         << "  " << argv0 << " tor --blinded-id HEX --seed HEX --effort N [--json]\n"
+        << "  " << argv0 << " stream [--count N] [--prefetch N]\n"
         << "  " << argv0 << " bench [--challenge HEX] [--jobs N] [--repeats N]\n"
         << "Common options: --device N --verbose\n";
 }
@@ -793,6 +1062,7 @@ int main(int argc, char **argv)
     if (cmd == "solve") return cmd_solve(argc, argv);
     if (cmd == "verify") return cmd_verify(argc, argv);
     if (cmd == "tor") return cmd_tor(argc, argv);
+    if (cmd == "stream") return cmd_stream(argc, argv);
     if (cmd == "bench") return cmd_bench(argc, argv);
     if (cmd == "--help" || cmd == "-h" || cmd == "help") {
         usage(argv[0]);

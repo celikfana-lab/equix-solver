@@ -17,3 +17,7 @@ echo "== Tor hs_pow_solve loop (effort 1) =="
 echo
 echo "== Fixed-challenge C-emitted PTX JIT throughput =="
 ./bin/equix-solver bench --jobs 1024 --repeats 3
+
+echo
+echo "== 200 distinct challenges, live JIT pipeline =="
+./bin/equix-solver stream --count 200 --prefetch 2
