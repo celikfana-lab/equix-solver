@@ -614,6 +614,8 @@ static unsigned g_lat_alu = LAT_ALU;
 static unsigned g_lat_wide = LAT_WIDE;
 static unsigned g_lat_pred = LAT_PRED;
 static unsigned g_lat_branch = LAT_BRANCH;
+static unsigned g_s2r_gap = 1u;
+static unsigned g_min_stall = 1u;
 
 static unsigned sass_env_lat(const char *name, unsigned def)
 {
@@ -635,6 +637,8 @@ static void sass_load_schedule_params(void)
     g_lat_wide = sass_env_lat("EQUIX_SASS_WIDE_LAT", LAT_WIDE);
     g_lat_pred = sass_env_lat("EQUIX_SASS_PRED_LAT", LAT_PRED);
     g_lat_branch = sass_env_lat("EQUIX_SASS_BRANCH_LAT", LAT_BRANCH);
+    g_s2r_gap = sass_env_lat("EQUIX_SASS_S2R_GAP", 1u);
+    g_min_stall = sass_env_lat("EQUIX_SASS_MIN_STALL", 1u);
 }
 
 typedef struct {
@@ -816,6 +820,7 @@ static void decode_dep(uint64_t low, uint64_t high, dep_info *d)
     case 0x919u: /* S2R */
         /* The destination is variable-latency and is guarded by scoreboard 0
          * plus the consumer's wait mask.  Do not publish a fixed ready cycle. */
+        d->min_gap = (uint8_t)g_s2r_gap;
         d->known = 1u;
         break;
     case 0x386u: /* STG */
@@ -950,7 +955,11 @@ static int schedule_code(sass_buf *s)
         if (i == 0u) {
             issue = need;
         } else {
-            uint32_t earliest = prev_issue + prev_gap;
+            uint32_t gap_floor = prev_gap;
+            if (gap_floor < g_min_stall) {
+                gap_floor = g_min_stall;
+            }
+            uint32_t earliest = prev_issue + gap_floor;
             issue = (need > earliest) ? need : earliest;
             patch_stall_yield(&s->code[2u * (i - 1u) + 1u],
                               issue - prev_issue);
@@ -966,6 +975,9 @@ static int schedule_code(sass_buf *s)
 
         prev_issue = issue;
         prev_gap = d->min_gap;
+    }
+    if (prev_gap < g_min_stall) {
+        prev_gap = g_min_stall;
     }
     patch_stall_yield(&s->code[2u * (s->n - 1u) + 1u], prev_gap);
     free(deps);
