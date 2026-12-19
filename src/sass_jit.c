@@ -619,6 +619,7 @@ static unsigned g_min_stall = 1u;
 static unsigned g_ctrl_gap = 0u;
 static unsigned g_normal_gap = 0u;
 static unsigned g_waw = 0u;
+static unsigned g_op_lat[4096];
 
 static unsigned sass_env_lat(const char *name, unsigned def)
 {
@@ -655,6 +656,29 @@ static void sass_load_schedule_params(void)
     {
         const char *v = getenv("EQUIX_SASS_WAW");
         g_waw = (v != NULL && *v != '\0' && strtoul(v, NULL, 0) != 0u) ? 1u : 0u;
+    }
+    memset(g_op_lat, 0, sizeof(g_op_lat));
+    {
+        const char *v = getenv("EQUIX_SASS_OP_LAT");
+        while (v != NULL && *v != '\0') {
+            char *end = NULL;
+            unsigned long op = strtoul(v, &end, 0);
+            unsigned long lat;
+            if (end == NULL || *end != ':') {
+                break;
+            }
+            v = end + 1;
+            lat = strtoul(v, &end, 0);
+            if (op < 4096u && lat >= 1u && lat <= 30u) {
+                g_op_lat[op] = (unsigned)lat;
+            }
+            v = end;
+            if (v != NULL && *v == ',') {
+                v++;
+            } else {
+                break;
+            }
+        }
     }
 }
 
@@ -888,6 +912,10 @@ static void decode_dep(uint64_t low, uint64_t high, dep_info *d)
         break;
     default:
         break;
+    }
+
+    if (d->known && g_op_lat[op] != 0u) {
+        d->reg_lat = (uint8_t)g_op_lat[op];
     }
 
     if (guard != PT) {
