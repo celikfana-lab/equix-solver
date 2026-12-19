@@ -106,6 +106,32 @@ static const uint8_t tmp_reg_map[19] = {
 
 #define NUM_REGS 48u
 
+/*
+ * Diagnostic feature gates.  EQUIX_SASS_DISABLE is a bitmask; when a bit is
+ * set, that optimization is replaced by the pre-optimization instruction
+ * sequence.  Default 0 keeps the optimized emitter unchanged.
+ */
+#define SD_NOSCHED        0x001u /* keep conservative stall=11 control words */
+#define SD_OLD_BRANCH     0x002u /* MOV_I+LOP3+ISETP branch condition */
+#define SD_OLD_ROT        0x004u /* no in-place/PRMT rotate fast paths */
+#define SD_OLD_MUL        0x008u /* old SUB/SMULH/MUL64/UMULH sequences */
+#define SD_OLD_XORCONST   0x010u /* old ADD_C/XOR_C immediate sequences */
+#define SD_OLD_PROLOGUE   0x020u /* old index/count/start instruction forms */
+#define SD_OLD_KEYADD     0x040u /* old final key-add sequences */
+#define SD_OLD_ADDR       0x080u /* old final output-address form */
+#define SD_OLD_SIPCONST   0x100u /* old SipHash constant XOR sequences */
+
+static unsigned g_sass_disable;
+
+static unsigned sass_disable_from_env(void)
+{
+    const char *v = getenv("EQUIX_SASS_DISABLE");
+    if (v == NULL || *v == '\0') {
+        return 0u;
+    }
+    return (unsigned)strtoul(v, NULL, 0);
+}
+
 /* Predicates. */
 enum { P_CARRY = 0, P_CARRY2 = 1, P_CARRY3 = 2, P_CARRY4 = 3,
        P_SIGNA = 4, P_SIGNB = 5, P_PBE = 6 };
@@ -960,6 +986,12 @@ static void not64(sass_buf *s, unsigned dl, unsigned dh,
 static void add64_const(sass_buf *s, unsigned dl, unsigned dh,
                         unsigned al, unsigned ah, uint32_t imm32)
 {
+    if (g_sass_disable & SD_OLD_XORCONST) {
+        mov_i(s, TMP(0), imm32, PT);
+        mov_i(s, TMP(1), (imm32 & 0x80000000u) ? 0xffffffffu : 0u, PT);
+        add64(s, dl, dh, al, ah, TMP(0), TMP(1));
+        return;
+    }
     uint32_t hi = (imm32 & 0x80000000u) ? 0xffffffffu : 0u;
     iadd3_imm(s, dl, al, imm32, RZ, P_CARRY, PT);
     iadd3x_imm(s, dh, ah, hi, RZ, P_CARRY, PT, PT);
@@ -968,6 +1000,12 @@ static void add64_const(sass_buf *s, unsigned dl, unsigned dh,
 static void xor64_const(sass_buf *s, unsigned dl, unsigned dh,
                         unsigned al, unsigned ah, uint32_t imm32)
 {
+    if (g_sass_disable & SD_OLD_XORCONST) {
+        mov_i(s, TMP(0), imm32, PT);
+        mov_i(s, TMP(1), (imm32 & 0x80000000u) ? 0xffffffffu : 0u, PT);
+        xor64(s, dl, dh, al, ah, TMP(0), TMP(1));
+        return;
+    }
     uint32_t hi = (imm32 & 0x80000000u) ? 0xffffffffu : 0u;
     lop3_imm(s, dl, al, imm32, RZ, 0x3c, PT);
     if (hi != 0u) {
@@ -981,6 +1019,12 @@ static void xor64_const(sass_buf *s, unsigned dl, unsigned dh,
 static void sub64(sass_buf *s, unsigned dl, unsigned dh,
                   unsigned al, unsigned ah, unsigned bl, unsigned bh)
 {
+    if (g_sass_disable & SD_OLD_MUL) {
+        not64(s, TMP(0), TMP(1), bl, bh);
+        iadd3(s, dl, al, TMP(0), R_ONE, P_CARRY, PT);
+        iadd3x(s, dh, ah, TMP(1), RZ, P_CARRY, PT, PT);
+        return;
+    }
     /* dst - src = dst + ~src + 1.  The low half uses -Rb (which supplies
      * the +1) and the high half uses ~Rb with the low carry. */
     iadd3_neg_b(s, dl, al, bl, RZ, P_CARRY, PT);
@@ -1037,7 +1081,7 @@ static void rotl64(sass_buf *s, unsigned dl, unsigned dh,
         copy64(s, dl, dh, al, ah);
         return;
     }
-    if (dl == al && dh == ah) {
+    if (!(g_sass_disable & SD_OLD_ROT) && dl == al && dh == ah) {
         /* In-place rotate: write one result half directly into its
          * destination after both halves have consumed the old values. */
         if (n == 32u) {
@@ -1100,7 +1144,7 @@ static void rotr64(sass_buf *s, unsigned dl, unsigned dh,
         copy64(s, dl, dh, al, ah);
         return;
     }
-    if (dl == al && dh == ah) {
+    if (!(g_sass_disable & SD_OLD_ROT) && dl == al && dh == ah) {
         if (n == 32u) {
             mov_r(s, TMP(0), al, PT);
             mov_r(s, dl, ah, PT);
@@ -1164,7 +1208,8 @@ static int pair_overlaps(unsigned dl, unsigned dh, unsigned al, unsigned ah,
 static void mul64_lo(sass_buf *s, unsigned dl, unsigned dh,
                      unsigned al, unsigned ah, unsigned bl, unsigned bh)
 {
-    if (dh == dl + 1u && !pair_overlaps(dl, dh, al, ah, bl, bh)) {
+    if (!(g_sass_disable & SD_OLD_MUL) &&
+        dh == dl + 1u && !pair_overlaps(dl, dh, al, ah, bl, bh)) {
         /* Write p00 straight into the destination pair and add the cross
          * terms to its high word. */
         imad_wide(s, dl, al, bl, RZ, PT);
@@ -1191,6 +1236,33 @@ static void mul64_lo(sass_buf *s, unsigned dl, unsigned dh,
 static void mul64_hi_u(sass_buf *s, unsigned dl, unsigned dh,
                        unsigned al, unsigned ah, unsigned bl, unsigned bh)
 {
+    if (g_sass_disable & SD_OLD_MUL) {
+        imad_wide(s, TMP(0), al, bl, RZ, PT); /* p00 */
+        imad_wide(s, TMP(2), al, bh, RZ, PT); /* p01 = TMP2:TMP3 */
+        imad_wide(s, TMP(4), ah, bl, RZ, PT); /* p10 = TMP4:TMP5 */
+        imad_wide(s, TMP(6), ah, bh, RZ, PT); /* p11 = TMP6:TMP7 */
+
+        iadd3(s, TMP(8), TMP(2), TMP(4), RZ, P_CARRY, PT); /* s_lo */
+        mov_r(s, TMP(10), RZ, PT);
+        mov_r(s, TMP(10), R_ONE, P_CARRY);
+        iadd3(s, TMP(9), TMP(3), TMP(5), TMP(10), P_CARRY2, PT); /* s_hi */
+
+        /* carry out of p00_hi + s_lo */
+        iadd3(s, TMP(12), TMP(1), TMP(8), RZ, P_CARRY3, PT);
+        mov_r(s, TMP(11), RZ, PT);
+        mov_r(s, TMP(11), R_ONE, P_CARRY3);
+
+        iadd3(s, TMP(13), TMP(6), TMP(9), TMP(11), P_CARRY4, PT);
+        mov_r(s, TMP(14), RZ, PT);
+        mov_r(s, TMP(14), R_ONE, P_CARRY2);
+        mov_r(s, TMP(15), RZ, PT);
+        mov_r(s, TMP(15), R_ONE, P_CARRY4);
+        iadd3(s, TMP(16), TMP(7), TMP(14), TMP(15), P_CARRY, PT);
+
+        mov_r(s, dl, TMP(13), PT);
+        mov_r(s, dh, TMP(16), PT);
+        return;
+    }
     imad_wide(s, TMP(0), al, bl, RZ, PT); /* p00 = TMP0:TMP1 */
     imad_wide(s, TMP(2), al, bh, RZ, PT); /* p01 = TMP2:TMP3 */
     imad_wide(s, TMP(4), ah, bl, RZ, PT); /* p10 = TMP4:TMP5 */
@@ -1217,6 +1289,24 @@ static void mul64_hi_u(sass_buf *s, unsigned dl, unsigned dh,
 static void mul64_hi_s(sass_buf *s, unsigned dl, unsigned dh,
                        unsigned al, unsigned ah, unsigned bl, unsigned bh)
 {
+    if (g_sass_disable & SD_OLD_MUL) {
+        mul64_hi_u(s, TMP(17), TMP(18), al, ah, bl, bh);
+
+        isetp(s, ISETP_LT_S32, ah, RZ, P_SIGNA, PT, PT, PT);
+        isetp(s, ISETP_LT_S32, bh, RZ, P_SIGNB, PT, PT, PT);
+        not64(s, TMP(0), TMP(1), bl, bh);
+        not64(s, TMP(2), TMP(3), al, ah);
+
+        /* if (a < 0) high -= b */
+        iadd3(s, TMP(17), TMP(17), TMP(0), R_ONE, P_CARRY, P_SIGNA);
+        iadd3x(s, TMP(18), TMP(18), TMP(1), RZ, P_CARRY, PT, P_SIGNA);
+        /* if (b < 0) high -= a */
+        iadd3(s, TMP(17), TMP(17), TMP(2), R_ONE, P_CARRY2, P_SIGNB);
+        iadd3x(s, TMP(18), TMP(18), TMP(3), RZ, P_CARRY2, PT, P_SIGNB);
+
+        copy64(s, dl, dh, TMP(17), TMP(18));
+        return;
+    }
     int overlap = pair_overlaps(dl, dh, al, ah, bl, bh) || dh != dl + 1u;
     unsigned rl = overlap ? TMP(17) : dl;
     unsigned rh = overlap ? TMP(18) : dh;
@@ -1743,6 +1833,7 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     if (prog == NULL) {
         return NULL;
     }
+    g_sass_disable = sass_disable_from_env();
     memset(&s, 0, sizeof(s));
 
     /* --- prologue: thread/block index and kernel parameters --- */
@@ -1762,11 +1853,22 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
 
     /* idx = ctaid * blockDim.x + tid.  Wait on S2R scoreboard 0 at the
      * first consumer of TID/CTAID. */
-    imad_c(&s, 0, 1, 0x0, 0, PT, 1);
-    isetp_c(&s, ISETP_GE_U32, 0, 0x18c, P_CARRY, PT, PT, PT);
-    early_exit_index = s.n;
-    exit_(&s, P_CARRY);
-    iadd3_c(&s, R_NONCE, 0, 0x188, RZ, P_CARRY, PT);
+    if (g_sass_disable & SD_OLD_PROLOGUE) {
+        mov_c(&s, R_SCRATCH, 0x0, PT);
+        imad(&s, 0, 1, R_SCRATCH, 0, PT, 1);
+        mov_c(&s, R_RES, 0x18c, PT);
+        isetp(&s, ISETP_GE_U32, 0, R_RES, P_CARRY, PT, PT, PT);
+        early_exit_index = s.n;
+        exit_(&s, P_CARRY);
+        mov_c(&s, R_NONCE, 0x188, PT);
+        iadd3(&s, R_NONCE, 0, R_NONCE, RZ, P_CARRY, PT);
+    } else {
+        imad_c(&s, 0, 1, 0x0, 0, PT, 1);
+        isetp_c(&s, ISETP_GE_U32, 0, 0x18c, P_CARRY, PT, PT, PT);
+        early_exit_index = s.n;
+        exit_(&s, P_CARRY);
+        iadd3_c(&s, R_NONCE, 0, 0x188, RZ, P_CARRY, PT);
+    }
     mov_r(&s, R_POS, 0, PT);
 
     mov_i(&s, R_ONE, 1, PT);
@@ -1774,14 +1876,26 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     mov_i(&s, R_RES, 0, PT);
 
     /* --- HashX register expansion: SipHash-2-4 --- */
-    lop3_imm(&s, R_V1_LO, R_V1_LO, 0xee, RZ, 0x3c, PT);
+    if (g_sass_disable & SD_OLD_SIPCONST) {
+        mov_i(&s, TMP(0), 0xee, PT);
+        mov_i(&s, TMP(1), 0, PT);
+        xor64(&s, R_V1_LO, R_V1_HI, R_V1_LO, R_V1_HI, TMP(0), TMP(1));
+    } else {
+        lop3_imm(&s, R_V1_LO, R_V1_LO, 0xee, RZ, 0x3c, PT);
+    }
     lop3(&s, R_V3_LO, R_V3_LO, R_NONCE, RZ, 0x3c, PT);
 
     for (j = 0; j < 2; j++) {
         sipround(&s);
     }
     lop3(&s, R_V0_LO, R_V0_LO, R_NONCE, RZ, 0x3c, PT);
-    lop3_imm(&s, R_V2_LO, R_V2_LO, 0xee, RZ, 0x3c, PT);
+    if (g_sass_disable & SD_OLD_SIPCONST) {
+        mov_i(&s, TMP(0), 0xee, PT);
+        mov_i(&s, TMP(1), 0, PT);
+        xor64(&s, R_V2_LO, R_V2_HI, R_V2_LO, R_V2_HI, TMP(0), TMP(1));
+    } else {
+        lop3_imm(&s, R_V2_LO, R_V2_LO, 0xee, RZ, 0x3c, PT);
+    }
     for (j = 0; j < 4; j++) {
         sipround(&s);
     }
@@ -1790,7 +1904,13 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     copy64(&s, R_R2_LO, R_R2_HI, R_V2_LO, R_V2_HI);
     copy64(&s, R_R3_LO, R_R3_HI, R_V3_LO, R_V3_HI);
 
-    lop3_imm(&s, R_V1_LO, R_V1_LO, 0xdd, RZ, 0x3c, PT);
+    if (g_sass_disable & SD_OLD_SIPCONST) {
+        mov_i(&s, TMP(0), 0xdd, PT);
+        mov_i(&s, TMP(1), 0, PT);
+        xor64(&s, R_V1_LO, R_V1_HI, R_V1_LO, R_V1_HI, TMP(0), TMP(1));
+    } else {
+        lop3_imm(&s, R_V1_LO, R_V1_LO, 0xdd, RZ, 0x3c, PT);
+    }
     for (j = 0; j < 4; j++) {
         sipround(&s);
     }
@@ -1836,7 +1956,13 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
             if (!have_target || !have_bssy) {
                 goto fail;
             }
-            lop3_imm_pred(&s, P_SIGNA, RZ, R_RES, imm, RZ, 0xc0, PT);
+            if (g_sass_disable & SD_OLD_BRANCH) {
+                mov_i(&s, TMP(1), imm, PT);
+                lop3(&s, TMP(0), R_RES, TMP(1), RZ, 0xc0, PT);
+                isetp(&s, ISETP_NE_U32, TMP(0), RZ, P_SIGNA, PT, PT, PT);
+            } else {
+                lop3_imm_pred(&s, P_SIGNA, RZ, R_RES, imm, RZ, 0xc0, PT);
+            }
             plop3_not_and(&s, P_SIGNB, P_SIGNA, P_PBE);
             plop3_not_and(&s, P_PBE, P_SIGNB, P_PBE);
             bra_index = s.n;
@@ -1872,10 +1998,25 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     }
 
     /* --- finalisation: feed-forward, two SipRounds, xor halves --- */
-    add64_c(&s, R_R0_LO, R_R0_HI, R_R0_LO, R_R0_HI, 0x160, 0x164);
-    add64_c(&s, R_R1_LO, R_R1_HI, R_R1_LO, R_R1_HI, 0x168, 0x16c);
-    add64_c(&s, R_R6_LO, R_R6_HI, R_R6_LO, R_R6_HI, 0x170, 0x174);
-    add64_c(&s, R_R7_LO, R_R7_HI, R_R7_LO, R_R7_HI, 0x178, 0x17c);
+    if (g_sass_disable & SD_OLD_KEYADD) {
+        mov_c(&s, TMP(0), 0x160, PT);
+        mov_c(&s, TMP(1), 0x164, PT);
+        add64(&s, R_R0_LO, R_R0_HI, R_R0_LO, R_R0_HI, TMP(0), TMP(1));
+        mov_c(&s, TMP(0), 0x168, PT);
+        mov_c(&s, TMP(1), 0x16c, PT);
+        add64(&s, R_R1_LO, R_R1_HI, R_R1_LO, R_R1_HI, TMP(0), TMP(1));
+        mov_c(&s, TMP(0), 0x170, PT);
+        mov_c(&s, TMP(1), 0x174, PT);
+        add64(&s, R_R6_LO, R_R6_HI, R_R6_LO, R_R6_HI, TMP(0), TMP(1));
+        mov_c(&s, TMP(0), 0x178, PT);
+        mov_c(&s, TMP(1), 0x17c, PT);
+        add64(&s, R_R7_LO, R_R7_HI, R_R7_LO, R_R7_HI, TMP(0), TMP(1));
+    } else {
+        add64_c(&s, R_R0_LO, R_R0_HI, R_R0_LO, R_R0_HI, 0x160, 0x164);
+        add64_c(&s, R_R1_LO, R_R1_HI, R_R1_LO, R_R1_HI, 0x168, 0x16c);
+        add64_c(&s, R_R6_LO, R_R6_HI, R_R6_LO, R_R6_HI, 0x170, 0x174);
+        add64_c(&s, R_R7_LO, R_R7_HI, R_R7_LO, R_R7_HI, 0x178, 0x17c);
+    }
 
     /* Tor finalization: one SipRound on each half of the state. */
     copy64(&s, R_V0_LO, R_V0_HI, R_R0_LO, R_R0_HI);
@@ -1899,7 +2040,13 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     copy64(&s, R_R7_LO, R_R7_HI, R_V3_LO, R_V3_HI);
 
     xor64(&s, TMP(0), TMP(1), R_R0_LO, R_R0_HI, R_R4_LO, R_R4_HI);
-    imad_wide_c(&s, TMP(2), R_POS, R_EIGHT, 0x180, PT);
+    if (g_sass_disable & SD_OLD_ADDR) {
+        mov_c(&s, TMP(4), 0x180, PT);
+        mov_c(&s, TMP(5), 0x184, PT);
+        imad_wide(&s, TMP(2), R_POS, R_EIGHT, TMP(4), PT);
+    } else {
+        imad_wide_c(&s, TMP(2), R_POS, R_EIGHT, 0x180, PT);
+    }
     stg64(&s, TMP(2), TMP(0), PT);
 
     final_exit_index = s.n;
@@ -1913,7 +2060,7 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
     /* Rewrite stalls/yield from the conservative default into a
      * dependency-aware schedule.  If an unknown form is encountered, keep
      * the conservative control words instead of risking a miscompile. */
-    if (!s.oom) {
+    if (!s.oom && !(g_sass_disable & SD_NOSCHED)) {
         (void)schedule_code(&s);
     }
 
