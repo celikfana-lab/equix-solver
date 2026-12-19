@@ -57,6 +57,11 @@ time.** The checked-in emitter was validated offline with `nvdisasm` and
 stream reproduced Tor's HashX output for all 65,536 inputs across several
 seeds before the first GPU run.
 
+See [docs/TURING_SASS_ISA.md](docs/TURING_SASS_ISA.md) for the complete
+SM75/Turing SASS reference: the 184 public/recognized instruction names,
+all 898 SM75 instruction classes/forms, 94 special registers, encoding and
+scoreboard rules, and hand-written-SASS examples.
+
 Use it with:
 
 ```bash
@@ -188,6 +193,7 @@ NVRTC fallback that compiles `cuda/equix_kernel.cu` for the actual device.
 
 ```text
 src/                  C/C++ host, CLI, CUDA driver wrapper, C PTX JIT emitter
+docs/                 SM75/Turing SASS ISA reference
 cuda/equix_kernel.cu  generic Tor interpreter + reducer kernels
 kernels/              checked-in PTX and sm_75 CUBIN for the generic kernels
 native/               flat C ABI around Tor's reference EquiX/HashX
