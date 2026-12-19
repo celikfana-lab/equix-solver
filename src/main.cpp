@@ -876,10 +876,15 @@ int cmd_stream(int argc, char **argv)
         }
         uint32_t sc = std::min<uint32_t>(result.count, 8);
         for (uint32_t s = 0; s < sc; s++) {
-            if (ex_ref_verify(ref.ctx, item.challenge.data(),
-                              item.challenge.size(), result.idx[s]) != 0) {
+            int vr = ex_ref_verify(ref.ctx, item.challenge.data(),
+                                   item.challenge.size(), result.idx[s]);
+            if (vr != 0) {
                 consumer_error = true;
-                consumer_err = "stream produced an invalid Equi-X solution";
+                consumer_err =
+                    "stream produced an invalid Equi-X solution at challenge index " +
+                    std::to_string(item.index) + " (solution " +
+                    std::to_string(s) + " of " + std::to_string(sc) +
+                    ", equix_verify=" + std::to_string(vr) + ")";
                 abort.store(true);
                 cv_prod.notify_all();
                 break;
