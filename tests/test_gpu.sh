@@ -7,6 +7,9 @@ cd "$(dirname "$0")/.."
 echo "== generic/hash JIT solve of a standalone challenge =="
 ./bin/equix-solver solve --text '01234567890123456789'
 
+echo "== precompiled interpreter CUBIN solve (no JIT, no compiler) =="
+./bin/equix-solver solve --text '01234567890123456789' --interpret
+
 echo "== Tor loop =="
 ./bin/equix-solver tor \
   --blinded-id 0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20 \

@@ -331,6 +331,61 @@ int cmd_solve(int argc, char **argv)
     if (!cuda.load_equix_kernels(base, err)) {
         return fail(err);
     }
+    if (has_flag(argc, argv, "--interpret")) {
+        /* No PTX JIT: the precompiled CUBIN reads the HashX program as data
+         * and interprets it.  This is the "CUBIN gets the input" path. */
+        void *fn_solve = nullptr;
+        if (!cuda.get_function(base, "equix_solve_kernel", fn_solve, err)) {
+            return fail(err);
+        }
+        uint64_t keys[4], prog[512];
+        uint32_t n = 0;
+        int erc = ref.export_prog(challenge, keys, prog, &n);
+        if (erc == 1) {
+            std::cerr << "HashX rejected the challenge seed\n";
+            return 0;
+        }
+        if (erc != 0) {
+            return fail("HashX export failed");
+        }
+        uint64_t d_keys = 0, d_prog = 0, d_work = 0, d_results = 0;
+        if (!cuda.alloc(d_keys, sizeof(keys), err) ||
+            !cuda.alloc(d_prog, sizeof(prog), err) ||
+            !cuda.alloc(d_work, (size_t)cuda.blocks() * HEAP_SIZE, err) ||
+            !cuda.alloc(d_results, RESULT_SIZE, err) ||
+            !cuda.htod(d_keys, keys, sizeof(keys), err) ||
+            !cuda.htod(d_prog, prog, sizeof(prog), err) ||
+            !cuda.zero(d_results, RESULT_SIZE, err)) {
+            return fail(err);
+        }
+        uint32_t jobs = 1;
+        void *params[] = {&d_keys, &d_prog, &d_work, &d_results, &jobs};
+        double ms = 0.0;
+        if (!cuda.launch(fn_solve, 1, BLOCK_SIZE, SMEM_TOTAL, params, &ms, err)) {
+            return fail(err);
+        }
+        EquixResult result;
+        if (!cuda.dtoh(&result, d_results, RESULT_SIZE, err)) {
+            return fail(err);
+        }
+        uint32_t count = std::min<uint32_t>(result.count, 8);
+        for (uint32_t i = 0; i < count; i++) {
+            if (ex_ref_verify(ref.ctx, challenge.data(), challenge.size(),
+                              result.idx[i]) != 0) {
+                return fail("GPU interpreter produced an invalid solution");
+            }
+            std::cout << idx_text(result.idx[i]) << "\n";
+        }
+        std::cerr << count << " solution(s) (GPU: " << cuda.info()
+                  << ", precompiled interpreter CUBIN, no JIT, " << ms
+                  << " ms)\n";
+        cuda.free_mem(d_results, err);
+        cuda.free_mem(d_work, err);
+        cuda.free_mem(d_prog, err);
+        cuda.free_mem(d_keys, err);
+        cuda.unload_module(base);
+        return 0;
+    }
     void *fn_reduce = nullptr;
     if (!cuda.get_function(base, "equix_from_hashes_kernel", fn_reduce, err)) {
         return fail(err);
@@ -372,7 +427,6 @@ int cmd_solve(int argc, char **argv)
     std::cerr << count << " solution(s) (GPU: " << cuda.info()
               << ", C-emitted HashX PTX, hash " << hash_ms
               << " ms, reduce " << reduce_ms << " ms)\n";
-    (void)equix_hashx_ptx_free;
     cuda.unload_module(jit);
     cuda.free_mem(d_results, err);
     cuda.free_mem(d_work, err);
@@ -720,7 +774,7 @@ void usage(const char *argv0)
 {
     std::cerr
         << "Usage:\n"
-        << "  " << argv0 << " solve --text STRING | --challenge HEX [--cpu]\n"
+        << "  " << argv0 << " solve --text STRING | --challenge HEX [--cpu|--interpret]\n"
         << "  " << argv0 << " verify --challenge HEX --solution HEX\n"
         << "  " << argv0 << " tor --blinded-id HEX --seed HEX --effort N [--json]\n"
         << "  " << argv0 << " bench [--challenge HEX] [--jobs N] [--repeats N]\n"

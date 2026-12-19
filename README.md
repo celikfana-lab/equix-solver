@@ -71,14 +71,17 @@ bench sequence.
 ## CLI
 
 ```text
-equix-solver solve --text STRING | --challenge HEX [--cpu] [--device N]
+equix-solver solve --text STRING | --challenge HEX [--cpu|--interpret] [--device N]
 equix-solver verify --challenge HEX --solution HEX
 equix-solver tor --blinded-id HEX --seed HEX --effort N [--nonce HEX] [--json]
 equix-solver bench [--challenge HEX] [--jobs N] [--repeats N]
 ```
 
-* `solve` without `--cpu` uses the C-emitted HashX PTX JIT and verifies every
-  returned solution with Tor's `equix_verify`.
+* `solve` without a mode flag uses the C-emitted HashX PTX JIT and verifies
+  every returned solution with Tor's `equix_verify`.
+* `solve --interpret` uses the precompiled interpreter CUBIN: it uploads the
+  512-instruction HashX program as input data and the CUBIN executes it. No
+  PTX JIT and no compiler are involved.
 * `solve --cpu` is Tor's reference C solver (compiled HashX).
 * `tor` starts from a random 16-byte nonce unless `--nonce` is supplied and
   increments it as a little-endian integer, exactly like Tor. It checks the
