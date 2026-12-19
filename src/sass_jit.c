@@ -120,6 +120,7 @@ static const uint8_t tmp_reg_map[19] = {
 #define SD_OLD_KEYADD     0x040u /* old final key-add sequences */
 #define SD_OLD_ADDR       0x080u /* old final output-address form */
 #define SD_OLD_SIPCONST   0x100u /* old SipHash constant XOR sequences */
+#define SD_NO_BSSY       0x200u /* omit BSSY/BSYNC/BMOV around branch loops */
 
 static unsigned g_sass_disable;
 
@@ -1931,6 +1932,11 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
         uint32_t imm = (uint32_t)(ins >> 14);
 
         if (op == 9u) { /* TARGET */
+            if (g_sass_disable & SD_NO_BSSY) {
+                target_addr = (uint32_t)(s.n * 16u);
+                have_target = 1;
+                continue;
+            }
             if (have_bssy) {
                 uint32_t target;
                 int32_t off;
@@ -1953,7 +1959,8 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
         if (op == 10u) { /* BRANCH */
             size_t bra_index;
             int32_t off;
-            if (!have_target || !have_bssy) {
+            if (!have_target ||
+                (!(g_sass_disable & SD_NO_BSSY) && !have_bssy)) {
                 goto fail;
             }
             if (g_sass_disable & SD_OLD_BRANCH) {
@@ -1969,6 +1976,9 @@ char *equix_hashx_sass_generate(const uint64_t keys[4],
             off = (int32_t)((int64_t)target_addr -
                             ((int64_t)bra_index * 16 + 16));
             bra(&s, off, P_SIGNB);
+            if (g_sass_disable & SD_NO_BSSY) {
+                continue;
+            }
             bsync(&s);
             {
                 uint32_t target = (uint32_t)(s.n * 16u);

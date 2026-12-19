@@ -913,25 +913,37 @@ int cmd_stream(int argc, char **argv)
                 bad_msg = "CPU HashX table failed";
             } else {
                 uint32_t mismatches = 0, first = 0;
+                uint32_t zero_gpu = 0;
+                uint32_t first_idx[8] = {0, 0, 0, 0, 0, 0, 0, 0};
                 for (uint32_t in = 0; in < (uint32_t)INDEX_SPACE; in++) {
                     if (gpu_hashes[in] != cpu_hashes[in]) {
                         if (mismatches == 0) {
                             first = in;
+                        }
+                        if (mismatches < 8) {
+                            first_idx[mismatches] = in;
+                        }
+                        if (gpu_hashes[in] == 0) {
+                            zero_gpu++;
                         }
                         mismatches++;
                     }
                 }
                 if (mismatches != 0) {
                     bad = true;
-                    char b[220];
+                    char b[400];
                     std::snprintf(b, sizeof(b),
                                   "stream hash mismatch at challenge index %llu: "
-                                  "%u/%u entries differ, first input %u "
-                                  "gpu=%016llx cpu=%016llx",
+                                  "%u/%u entries differ, zero_gpu=%u, "
+                                  "first input %u gpu=%016llx cpu=%016llx, "
+                                  "first8=%u,%u,%u,%u,%u,%u,%u,%u",
                                   (unsigned long long)item.index, mismatches,
-                                  (unsigned)INDEX_SPACE, first,
+                                  (unsigned)INDEX_SPACE, zero_gpu, first,
                                   (unsigned long long)gpu_hashes[first],
-                                  (unsigned long long)cpu_hashes[first]);
+                                  (unsigned long long)cpu_hashes[first],
+                                  first_idx[0], first_idx[1], first_idx[2],
+                                  first_idx[3], first_idx[4], first_idx[5],
+                                  first_idx[6], first_idx[7]);
                     bad_msg = b;
                 }
             }
