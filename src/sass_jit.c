@@ -78,7 +78,15 @@ enum {
 /* Compact temp map.  R3-R13 and R15 are free once the prologue has run;
  * R16-R23 (the SipHash v registers) are dead during the 512 HashX ops, so
  * the high temps can live there.  This keeps the high-water register at
- * R39 and lets the kernel declare 40 registers.
+ * R39.
+ *
+ * SM75 kernels need two declared registers of headroom above the highest
+ * register actually referenced: every ptxas-generated SM75 cubin declares
+ * REGCOUNT = max_used_register + 3.  If the code touches REGCOUNT-2 or
+ * REGCOUNT-1 the GPU raises CUDA_ERROR_ILLEGAL_INSTRUCTION at that first
+ * instruction.  With max_used = R39, declare at least 42; 48 also keeps
+ * the kernel in the same 64K-register occupancy bucket for 256-thread
+ * blocks on Turing.
  *
  * IMPORTANT: pairs used as 64-bit operands must start on an even register.
  * TMP0:TMP1, TMP2:TMP3, TMP4:TMP5, TMP6:TMP7 and TMP17:TMP18 are all used
@@ -96,7 +104,7 @@ static const uint8_t tmp_reg_map[19] = {
 };
 #define TMP(n) (tmp_reg_map[(n)])
 
-#define NUM_REGS 40u
+#define NUM_REGS 48u
 
 /* Predicates. */
 enum { P_CARRY = 0, P_CARRY2 = 1, P_CARRY3 = 2, P_CARRY4 = 3,

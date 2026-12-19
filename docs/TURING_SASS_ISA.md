@@ -58,7 +58,7 @@ The low 12 bits are the opcode/form field, but the boundary between “opcode”
 
 ### Registers, predicates, and constant memory
 
-- **GPRs:** `R0`–`R253` are ordinary GPRs in the SM75 class checks; `R254` is reserved and `R255` is `RZ`, which reads zero and discards writes. 64-bit operands occupy an aligned pair (`Rd:Rd+1`); 128-bit operands occupy four aligned registers. On SM75 the usable per-thread register count is limited by the kernel’s `.nv.info` `REGCOUNT` and the launch configuration.
+- **GPRs:** `R0`–`R253` are ordinary GPRs in the SM75 class checks; `R254` is reserved and `R255` is `RZ`, which reads zero and discards writes. 64-bit operands occupy an aligned pair (`Rd:Rd+1`); 128-bit operands occupy four aligned registers. On SM75 the usable per-thread register count is limited by the kernel’s `.nv.info` `REGCOUNT` and the launch configuration. Leave two registers of headroom: ptxas-generated SM75 cubins always declare `REGCOUNT = highest_referenced_register + 3`, and touching the top two declared registers raises `CUDA_ERROR_ILLEGAL_INSTRUCTION` at the first such instruction even though `nvdisasm` accepts the instruction.
 
 - **Uniform registers:** `UR0`–`UR62`, plus `URZ` (encoded as `63`). These are warp-uniform and are used by the `U*` instructions.
 
@@ -4308,4 +4308,3 @@ The exact modifier spellings come from the per-class tables. The following vocab
 - **Official semantics gaps:** NVIDIA’s public table gives one-line descriptions, not full operand semantics. The “Use” notes above are a practical synthesis from the instruction names, the Rosetta form/property data, and known SASS behavior. For unusual graphics/ray instructions, treat the description as a locating hint and consult the exact form/encoding and hardware documentation.
 
 - **No NVIDIA source code or Rosetta payload is included in this repository.** The extracted Rosetta data was used only as an offline reference to enumerate names, forms and fields.
-
