@@ -78,10 +78,21 @@ enum {
 /* Compact temp map.  R3-R13 and R15 are free once the prologue has run;
  * R16-R23 (the SipHash v registers) are dead during the 512 HashX ops, so
  * the high temps can live there.  This keeps the high-water register at
- * R39 and lets the kernel declare 40 registers. */
+ * R39 and lets the kernel declare 40 registers.
+ *
+ * IMPORTANT: pairs used as 64-bit operands must start on an even register.
+ * TMP0:TMP1, TMP2:TMP3, TMP4:TMP5, TMP6:TMP7 and TMP17:TMP18 are all used
+ * as register pairs (IMAD.WIDE/STG.E.64), so each pair below starts even.
+ * TMP0..TMP2 are also used during SipHash init/finalization while R16-R23
+ * are live, so those three stay in the non-v range. */
 static const uint8_t tmp_reg_map[19] = {
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15,
-    16, 17, 18, 19, 20, 21, 22
+    4, 5,          /* TMP0:TMP1  = R4:R5 */
+    6, 7,          /* TMP2:TMP3  = R6:R7 */
+    8, 9,          /* TMP4:TMP5  = R8:R9 */
+    10, 11,        /* TMP6:TMP7  = R10:R11 */
+    3, 15, 16,     /* TMP8=R3, TMP9=R15, TMP10=R16 (singles) */
+    17, 18, 19, 20, 21, 22, /* TMP11..TMP16 (currently unused) */
+    12, 13         /* TMP17:TMP18 = R12:R13 (SMULH result pair) */
 };
 #define TMP(n) (tmp_reg_map[(n)])
 
