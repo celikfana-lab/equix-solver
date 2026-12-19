@@ -243,7 +243,8 @@ struct Ref {
  */
 bool jit_hashes(equix::Cuda &cuda, Ref &ref, const std::vector<uint8_t> &challenge,
                 uint64_t d_hashes, equix::CudaModule &jit_mod, std::string &err,
-                double *hash_ms)
+                double *hash_ms, int hash_repeats = 1,
+                std::vector<double> *hash_times = nullptr)
 {
     uint64_t keys[4], prog[512];
     uint32_t n = 0;
@@ -271,8 +272,25 @@ bool jit_hashes(equix::Cuda &cuda, Ref &ref, const std::vector<uint8_t> &challen
     uint64_t out = d_hashes;
     uint32_t start = 0, count = (uint32_t)INDEX_SPACE;
     void *params[] = {&k0, &k1, &k2, &k3, &out, &start, &count};
-    return cuda.launch(fn, (unsigned)((INDEX_SPACE + BLOCK_SIZE - 1) / BLOCK_SIZE),
-                       BLOCK_SIZE, 0, params, hash_ms, err);
+    double best = 1.0e300;
+    for (int r = 0; r < hash_repeats; r++) {
+        double ms = 0.0;
+        if (!cuda.launch(fn,
+                         (unsigned)((INDEX_SPACE + BLOCK_SIZE - 1) / BLOCK_SIZE),
+                         BLOCK_SIZE, 0, params, &ms, err)) {
+            return false;
+        }
+        if (hash_times != nullptr) {
+            hash_times->push_back(ms);
+        }
+        if (ms < best) {
+            best = ms;
+        }
+    }
+    if (hash_ms != nullptr) {
+        *hash_ms = best;
+    }
+    return true;
 }
 
 int cmd_solve(int argc, char **argv)
@@ -634,7 +652,9 @@ int cmd_bench(int argc, char **argv)
     }
     equix::CudaModule jit;
     double hash_ms = 0.0;
-    if (!jit_hashes(cuda, ref, challenge, d_hashes, jit, err, &hash_ms)) {
+    std::vector<double> hash_times;
+    if (!jit_hashes(cuda, ref, challenge, d_hashes, jit, err, &hash_ms,
+                    std::max(5, repeats), &hash_times)) {
         return fail(err);
     }
     std::vector<double> times;
@@ -667,6 +687,11 @@ int cmd_bench(int argc, char **argv)
     std::cout << "{\n"
               << "  \"jobs\": " << jobs << ",\n"
               << "  \"hash_kernel_ms\": " << hash_ms << ",\n"
+              << "  \"hash_kernel_ms_runs\": [";
+    for (size_t i = 0; i < hash_times.size(); i++) {
+        std::cout << (i ? ", " : "") << hash_times[i];
+    }
+    std::cout << "],\n"
               << "  \"kernel_ms\": [";
     for (size_t i = 0; i < times.size(); i++) {
         std::cout << (i ? ", " : "") << times[i];
