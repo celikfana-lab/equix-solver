@@ -98,6 +98,9 @@ Modifier syntax is instruction-specific. The templates in this document use plac
 
 SM75 has a fixed-latency ALU pipeline and a variable-latency memory/special path. The 128-bit control word is part of the instruction, not separate metadata:
 
+For the repository-specific scheduler and `IADD3.X` predicate/carry model, see
+[SASS_SCHEDULER.md](SASS_SCHEDULER.md).
+
 - **Fixed-latency ALU instructions** (integer/FP arithmetic, logic, shifts, compares) use the stall field. A producer should stall enough cycles for its result to be readable. On SM75, ptxas commonly uses stalls of 1–6 for ALU ops, up to about 8 for wide multiply/accumulate, and up to 15 for long fixed-latency operations.
 
 - **Variable-latency instructions** (`LDG/LDS/LDL`, `S2R`, `MUFU`, conversions, some texture/surface operations) set a **write scoreboard** (`0..6`) and a later consumer waits on the matching bit in its **wait mask**. The read scoreboard releases source registers for reuse; ptxas also uses it for stores and long-latency consumers.

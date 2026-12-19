@@ -19,6 +19,10 @@
  * This file intentionally uses a small, regular subset of SASS: MOV, IMAD,
  * IMAD.WIDE.U32, IADD3, IADD3.X, LOP3.LUT, SHF, ISETP, SEL-free predicate
  * logic (PLOP3), S2R, STG, BRA, BSSY/BSYNC, EXIT, NOP.
+ *
+ * The scheduler latency model, WAW rules, IADD3.X carry-predicate encoding,
+ * diagnostic environment overrides and validation procedure are documented in
+ * docs/SASS_SCHEDULER.md.
  */
 
 #include "sass_jit.h"

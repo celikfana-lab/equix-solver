@@ -62,6 +62,10 @@ SM75/Turing SASS reference: the 184 public/recognized instruction names,
 all 898 SM75 instruction classes/forms, 94 special registers, encoding and
 scoreboard rules, and hand-written-SASS examples.
 
+See [docs/SASS_SCHEDULER.md](docs/SASS_SCHEDULER.md) for the direct-SASS
+scheduler model, fixed latencies, WAW ordering, `IADD3.X` carry-predicate
+semantics, diagnostic environment variables, and the T4 validation procedure.
+
 Use it with:
 
 ```bash
@@ -193,7 +197,7 @@ NVRTC fallback that compiles `cuda/equix_kernel.cu` for the actual device.
 
 ```text
 src/                  C/C++ host, CLI, CUDA driver wrapper, C PTX JIT emitter
-docs/                 SM75/Turing SASS ISA reference
+docs/                 SM75/Turing SASS ISA reference and scheduler notes
 cuda/equix_kernel.cu  generic Tor interpreter + reducer kernels
 kernels/              checked-in PTX and sm_75 CUBIN for the generic kernels
 native/               flat C ABI around Tor's reference EquiX/HashX
